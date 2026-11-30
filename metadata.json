@@ -1,0 +1,6 @@
+{
+  "name": "KEDIMAX Immobilier — KPMS",
+  "description": "Système centralisé de gestion immobilière pour KEDIMAX Immobilier intégré à Google Sheets et Google Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
