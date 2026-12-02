@@ -52,6 +52,26 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     }
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err: unknown) {
+    const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'ce domaine';
+      throw new Error(
+        `Domaine non autorisé (${host}). Ajoutez « ${host} » dans Firebase Console → Authentication → Settings → Domaines autorisés.`
+      );
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'La fenêtre de connexion Google a été bloquée par le navigateur mobile. Autorisez les pop-ups pour ce site puis réessayez.'
+      );
+    }
+    if (code === 'auth/popup-closed-by-user') {
+      throw new Error('Connexion Google annulée avant la fin.');
+    }
+    if (code === 'auth/network-request-failed') {
+      throw new Error('Erreur réseau lors de la connexion Google. Vérifiez votre connexion Internet.');
+    }
+    throw err;
   } finally {
     isSigningIn = false;
   }

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/[...route].ts": {
+      "includeFiles": "google-apps-script/**"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/((?!api/|assets/|src/assets/|manifest\\.webmanifest|registerSW\\.js|sw\\.js|workbox-.*|.*\\..*).*)",
+      "destination": "/index.html"
+    }
+  ]
+}
