@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import React, { useState } from 'react';
 import { ROLE_LABELS, type EmployeeRecord, type NavSection } from '../types/kpms';
+import { PWAInstallButton } from './ui/PWAInstallButton';
 
 interface LayoutShellProps {
   activeSection: NavSection;
@@ -135,14 +136,17 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-xs font-medium text-[#EDE4DA] transition-colors hover:bg-white/10 hover:text-white"
-        >
-          <LogOut className="h-3.5 w-3.5" />
-          <span>Déconnexion</span>
-        </button>
+        <div className="mt-3 space-y-2">
+          <PWAInstallButton variant="sidebar" />
+          <button
+            type="button"
+            onClick={onLogout}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-xs font-medium text-[#EDE4DA] transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>Déconnexion</span>
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -202,6 +206,8 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
               />
             </div>
 
+            <PWAInstallButton variant="header" />
+
             <button
               type="button"
               onClick={onRefresh}
@@ -217,10 +223,11 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('add-property')}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#75421F] px-3.5 text-xs font-medium text-white transition-colors hover:bg-[#43230F] whitespace-nowrap shrink-0"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#75421F] px-3 text-xs font-medium text-white transition-colors hover:bg-[#43230F] whitespace-nowrap shrink-0 sm:px-3.5"
               >
                 <PlusSquare className="h-3.5 w-3.5" />
-                <span>Ajouter un bien</span>
+                <span className="hidden sm:inline">Ajouter un bien</span>
+                <span className="sm:hidden">Ajouter</span>
               </button>
             )}
           </div>

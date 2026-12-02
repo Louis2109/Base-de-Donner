@@ -8,6 +8,7 @@ import {
   FolderTree,
   RefreshCw,
   ShieldAlert,
+  Smartphone,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { kpmsApi, setWorkspaceOverride } from '../services/api';
@@ -17,6 +18,7 @@ import type {
   WorkspaceConfig,
 } from '../types/kpms';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { PWAInstallButton } from './ui/PWAInstallButton';
 
 interface SettingsViewProps {
   config: WorkspaceConfig;
@@ -135,6 +137,59 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Multi-user & Mobile PWA Setup */}
+      <div className="rounded-xl border border-[#EDE4DA] bg-white p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Smartphone className="h-4 w-4 text-[#75421F]" />
+            <h2 className="text-base font-semibold text-[#171717]">
+              Application mobile (PWA) &amp; Accès multi-utilisateurs
+            </h2>
+          </div>
+          <PWAInstallButton variant="card" />
+        </div>
+        <p className="mt-2 text-xs leading-relaxed text-[#858585]">
+          Pour que toute l’équipe KEDIMAX (11 à 20 employés) se connecte depuis son téléphone sur cette même base
+          Google Sheets et ce même dossier Drive, partagez le dossier racine dans Google Drive avec leurs comptes
+          Google, ajoutez-les dans l’onglet <strong>Employés</strong>, et renseignez ces deux variables d’environnement
+          dans la configuration du serveur :
+        </p>
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-3.5 py-2.5">
+            <div className="min-w-0">
+              <p className="font-mono text-[11px] font-semibold text-[#43230F]">KEDIMAX_SPREADSHEET_ID</p>
+              <p className="truncate font-mono text-xs text-[#171717]">{config.spreadsheetId}</p>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(config.spreadsheetId);
+                onNotify('success', 'ID tableur copié');
+              }}
+              className="rounded-md border border-[#EDE4DA] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:bg-[#EDE4DA]/50 shrink-0"
+            >
+              Copier
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-3.5 py-2.5">
+            <div className="min-w-0">
+              <p className="font-mono text-[11px] font-semibold text-[#43230F]">KEDIMAX_ROOT_FOLDER_ID</p>
+              <p className="truncate font-mono text-xs text-[#171717]">{config.rootFolderId}</p>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(config.rootFolderId);
+                onNotify('success', 'ID dossier copié');
+              }}
+              className="rounded-md border border-[#EDE4DA] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:bg-[#EDE4DA]/50 shrink-0"
+            >
+              Copier
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Connected Google Sheets & Drive */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <div className="rounded-xl border border-[#EDE4DA] bg-white p-6">

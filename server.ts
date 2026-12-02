@@ -66,11 +66,19 @@ async function requireGoogleAuth(req: AuthedRequest, _res: Response, next: NextF
     req.googleUser = googleUser;
     const sheetHeader = req.headers['x-spreadsheet-id'];
     const rootHeader = req.headers['x-root-folder-id'];
+    const envSheetId = process.env.KEDIMAX_SPREADSHEET_ID?.trim();
+    const envRootId = process.env.KEDIMAX_ROOT_FOLDER_ID?.trim();
+
     if (typeof sheetHeader === 'string' && /^[a-zA-Z0-9_-]{10,120}$/.test(sheetHeader)) {
       req.spreadsheetId = sheetHeader;
+    } else if (envSheetId && /^[a-zA-Z0-9_-]{10,120}$/.test(envSheetId)) {
+      req.spreadsheetId = envSheetId;
     }
+
     if (typeof rootHeader === 'string' && /^[a-zA-Z0-9_-]{10,120}$/.test(rootHeader)) {
       req.rootFolderId = rootHeader;
+    } else if (envRootId && /^[a-zA-Z0-9_-]{10,120}$/.test(envRootId)) {
+      req.rootFolderId = envRootId;
     }
     next();
   } catch (err) {

@@ -1,6 +1,8 @@
-import { Building2, LogOut, ShieldCheck } from 'lucide-react';
-import React from 'react';
+import { Building2, ChevronDown, Database, LogOut, ShieldCheck } from 'lucide-react';
+import React, { useState } from 'react';
+import { setWorkspaceOverride } from '../services/api';
 import { BRANCH_DEFINITIONS } from '../types/kpms';
+import { PWAInstallButton } from './ui/PWAInstallButton';
 
 interface LoginViewProps {
   isLoggingIn: boolean;
@@ -17,10 +19,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onGoogleLogin,
   onLogout,
 }) => {
+  const [showSharedConfig, setShowSharedConfig] = useState(false);
+  const [sharedSheetId, setSharedSheetId] = useState('');
+  const [sharedRootId, setSharedRootId] = useState('');
+
+  const handleLoginClick = () => {
+    setWorkspaceOverride(sharedSheetId.trim() || null, sharedRootId.trim() || null);
+    onGoogleLogin();
+  };
+
   return (
     <div className="min-h-screen bg-[#F7F6F4] lg:grid lg:grid-cols-12 lg:items-stretch">
-      <div className="flex flex-col justify-between px-6 py-10 sm:px-12 lg:col-span-6 lg:px-16 lg:py-14">
-        <div>
+      <div className="flex flex-col justify-between px-6 py-8 sm:px-12 lg:col-span-6 lg:px-16 lg:py-14">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#75421F] text-white">
               <Building2 className="h-5 w-5" />
@@ -29,6 +40,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               KEDIMAX IMMOBILIER
             </span>
           </div>
+          <PWAInstallButton variant="card" />
         </div>
 
         <div className="mx-auto my-12 w-full max-w-md">
@@ -67,7 +79,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <div className="mt-8 rounded-xl border border-[#EDE4DA] bg-white p-6">
               <button
                 type="button"
-                onClick={onGoogleLogin}
+                onClick={handleLoginClick}
                 disabled={isLoggingIn}
                 className="gsi-material-button"
               >
@@ -92,7 +104,39 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-800">{authError}</p>
               )}
 
-              <div className="mt-5 flex items-start gap-2.5 border-t border-[#EDE4DA] pt-4 text-xs text-[#858585]">
+              <div className="mt-4 border-t border-[#EDE4DA] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowSharedConfig((v) => !v)}
+                  className="flex w-full items-center justify-between text-xs font-medium text-[#75421F] hover:text-[#43230F]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Database className="h-3.5 w-3.5" />
+                    <span>Connexion à une base partagée spécifique (optionnel)</span>
+                  </span>
+                  <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showSharedConfig ? 'rotate-180' : ''}`} />
+                </button>
+                {showSharedConfig && (
+                  <div className="mt-3 space-y-2.5">
+                    <input
+                      type="text"
+                      value={sharedSheetId}
+                      onChange={(e) => setSharedSheetId(e.target.value)}
+                      placeholder="ID du tableur maître Google Sheets"
+                      className="h-9 w-full rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-3 font-mono text-xs text-[#171717]"
+                    />
+                    <input
+                      type="text"
+                      value={sharedRootId}
+                      onChange={(e) => setSharedRootId(e.target.value)}
+                      placeholder="ID du dossier racine Google Drive (optionnel)"
+                      className="h-9 w-full rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-3 font-mono text-xs text-[#171717]"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-4 flex items-start gap-2.5 border-t border-[#EDE4DA] pt-4 text-xs text-[#858585]">
                 <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#75421F]" />
                 <span>
                   L’authentification vérifie votre identité Google et applique vos autorisations par branche côté

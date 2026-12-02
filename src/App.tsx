@@ -10,6 +10,7 @@ import { PropertiesView } from './components/PropertiesView';
 import { PropertyDetailView } from './components/PropertyDetailView';
 import { PropertyFormView } from './components/PropertyFormView';
 import { SettingsView } from './components/SettingsView';
+import { OfflineIndicator } from './components/ui/OfflineIndicator';
 import { ToastContainer, type ToastItem } from './components/ui/ToastContainer';
 import { ApiError, clearMediaBlobCache, kpmsApi } from './services/api';
 import { googleSignIn, initAuth, logout } from './services/auth';
@@ -168,6 +169,7 @@ export default function App() {
           onGoogleLogin={handleGoogleLogin}
           onLogout={handleLogout}
         />
+        <OfflineIndicator />
         <ToastContainer
           toasts={toasts}
           onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
@@ -350,6 +352,7 @@ export default function App() {
         )}
       </LayoutShell>
 
+      <OfflineIndicator />
       <ToastContainer
         toasts={toasts}
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
