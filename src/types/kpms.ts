@@ -257,6 +257,13 @@ export interface EmployeeRecord {
   ROLE: EmployeeRole;
   BRANCHE: BranchName | 'TOUTES';
   STATUT: EmployeeStatus;
+  HAS_PASSWORD?: boolean;
+}
+
+export interface AuthModeInfo {
+  serviceAccountConfigured: boolean;
+  serviceAccountEmail: string | null;
+  adminClaimRequired: boolean;
 }
 
 export interface BranchSheetRecord {

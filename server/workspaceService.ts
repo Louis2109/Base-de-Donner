@@ -74,7 +74,7 @@ export const TAB_HEADERS = {
     'PROPRIETAIRE', 'NOMBRE_ETAGES', 'NOMBRE_UNITES', 'DESCRIPTION',
     'STATUT', 'DOSSIER_DRIVE_ID', 'DATE_CREATION', 'PHOTOS', 'LIEN_DOSSIER_DRIVE',
   ],
-  EMPLOYES: ['EMPLOYEE_ID', 'NOM', 'EMAIL', 'TELEPHONE', 'ROLE', 'BRANCHE', 'STATUT'],
+  EMPLOYES: ['EMPLOYEE_ID', 'NOM', 'EMAIL', 'TELEPHONE', 'ROLE', 'BRANCHE', 'STATUT', 'MOT_DE_PASSE_HASH'],
   BRANCHES: ['BRANCH_ID', 'BRANCH_NAME', 'BRANCH_CODE', 'DESCRIPTION', 'STATUS'],
   HISTORIQUE: ['LOG_ID', 'USER_EMAIL', 'ACTION', 'TABLE_NAME', 'RECORD_ID', 'DATE_ACTION', 'DETAILS'],
   PARAMETRES: ['PARAM_KEY', 'PARAM_LABEL', 'PARAM_VALUES', 'UPDATED_AT'],
@@ -202,7 +202,7 @@ async function findDriveItem(
   }
   const q = encodeURIComponent(clauses.join(' and '));
   const data = await googleFetch<{ files?: Array<{ id: string; webViewLink?: string }> }>(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,webViewLink)&pageSize=5&orderBy=createdTime`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,webViewLink)&pageSize=5&orderBy=createdTime&includeItemsFromAllDrives=true&supportsAllDrives=true`,
     accessToken
   );
   return data.files?.[0] || null;
@@ -217,7 +217,7 @@ async function createDriveFolder(accessToken: string, name: string, parentId?: s
     metadata.parents = [parentId];
   }
   const created = await googleFetch<{ id: string; webViewLink?: string }>(
-    'https://www.googleapis.com/drive/v3/files?fields=id,webViewLink',
+    'https://www.googleapis.com/drive/v3/files?fields=id,webViewLink&supportsAllDrives=true',
     accessToken,
     {
       method: 'POST',
@@ -276,7 +276,20 @@ export async function ensureWorkspaceInitialized(
   let rootFolderId = preferredRootFolderId;
   let rootFolderUrl = rootFolderId ? `https://drive.google.com/drive/folders/${rootFolderId}` : '';
 
-  if (!rootFolderId) {
+  if (rootFolderId) {
+    try {
+      const folderMeta = await googleFetch<{ id: string; webViewLink?: string }>(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(rootFolderId)}?fields=id,webViewLink&supportsAllDrives=true`,
+        accessToken
+      );
+      if (folderMeta.webViewLink) rootFolderUrl = folderMeta.webViewLink;
+    } catch {
+      throw new HttpError(
+        403,
+        `Dossier Google Drive partagé introuvable ou inaccessible pour ${user.email}. Vérifiez que l'administrateur a bien partagé le dossier KEDIMAX PROPERTY DATABASE en mode Éditeur avec ce compte.`
+      );
+    }
+  } else {
     const rootFolder = await ensureFolder(accessToken, ROOT_FOLDER_NAME);
     rootFolderId = rootFolder.id;
     rootFolderUrl = rootFolder.webViewLink;
@@ -348,10 +361,24 @@ export async function ensureWorkspaceInitialized(
   }
 
   // 3. Verify all 6 tabs and headers exist
-  const meta = await googleFetch<{
+  let meta: {
     spreadsheetUrl?: string;
     sheets: Array<{ properties: { sheetId: number; title: string } }>;
-  }>(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=spreadsheetUrl,sheets.properties`, accessToken);
+  };
+  try {
+    meta = await googleFetch<{
+      spreadsheetUrl?: string;
+      sheets: Array<{ properties: { sheetId: number; title: string } }>;
+    }>(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=spreadsheetUrl,sheets.properties`, accessToken);
+  } catch (err) {
+    if (preferredSpreadsheetId) {
+      throw new HttpError(
+        403,
+        `Tableur Google Sheets partagé introuvable ou inaccessible pour ${user.email}. Vérifiez que l'administrateur a bien partagé le fichier Google Sheets en mode Éditeur avec ce compte.`
+      );
+    }
+    throw err;
+  }
 
   if (meta.spreadsheetUrl) spreadsheetUrl = meta.spreadsheetUrl;
   const existingTitles = new Set(meta.sheets.map((s) => s.properties.title));
@@ -386,7 +413,7 @@ export async function ensureWorkspaceInitialized(
   const updates: Array<{ range: string; values: string[][] }> = [];
   (Object.keys(TAB_HEADERS) as Array<keyof typeof TAB_HEADERS>).forEach((tab, idx) => {
     const existingRow = headerBatch.valueRanges[idx]?.values?.[0] || [];
-    if (existingRow.length === 0) {
+    if (existingRow.length === 0 || (tab === 'EMPLOYES' && existingRow.length < TAB_HEADERS.EMPLOYES.length)) {
       updates.push({ range: `${tab}!A1`, values: [[...TAB_HEADERS[tab]]] });
     }
   });
@@ -600,17 +627,26 @@ export async function readAllSheets(accessToken: string, spreadsheetId: string) 
       DATE_CREATION: r.DATE_CREATION,
     }));
 
+  const passwordHashes: Record<string, string> = {};
   const employes: EmployeeRecord[] = rawEmployes
     .filter((r) => r.EMPLOYEE_ID && r.EMAIL)
-    .map((r) => ({
-      EMPLOYEE_ID: r.EMPLOYEE_ID,
-      NOM: r.NOM,
-      EMAIL: r.EMAIL.toLowerCase().trim(),
-      TELEPHONE: r.TELEPHONE,
-      ROLE: r.ROLE as EmployeeRole,
-      BRANCHE: (r.BRANCHE || 'TOUTES') as EmployeeRecord['BRANCHE'],
-      STATUT: (r.STATUT as EmployeeRecord['STATUT']) || 'Actif',
-    }));
+    .map((r) => {
+      const email = r.EMAIL.toLowerCase().trim();
+      const hash = (r.MOT_DE_PASSE_HASH || '').trim();
+      if (hash) {
+        passwordHashes[email] = hash;
+      }
+      return {
+        EMPLOYEE_ID: r.EMPLOYEE_ID,
+        NOM: r.NOM,
+        EMAIL: email,
+        TELEPHONE: r.TELEPHONE,
+        ROLE: r.ROLE as EmployeeRole,
+        BRANCHE: (r.BRANCHE || 'TOUTES') as EmployeeRecord['BRANCHE'],
+        STATUT: (r.STATUT as EmployeeRecord['STATUT']) || 'Actif',
+        HAS_PASSWORD: Boolean(hash),
+      };
+    });
 
   const branches: BranchSheetRecord[] = rawBranches
     .filter((r) => r.BRANCH_ID)
@@ -644,7 +680,7 @@ export async function readAllSheets(accessToken: string, spreadsheetId: string) 
       UPDATED_AT: r.UPDATED_AT,
     }));
 
-  return { biens, immeubles, employes, branches, historique, parametres };
+  return { biens, immeubles, employes, branches, historique, parametres, passwordHashes };
 }
 
 export function authorizeEmployee(employes: EmployeeRecord[], email: string): EmployeeRecord {

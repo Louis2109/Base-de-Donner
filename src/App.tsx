@@ -13,8 +13,16 @@ import { SettingsView } from './components/SettingsView';
 import { OfflineIndicator } from './components/ui/OfflineIndicator';
 import { ToastContainer, type ToastItem } from './components/ui/ToastContainer';
 import { ApiError, clearMediaBlobCache, kpmsApi } from './services/api';
-import { googleSignIn, initAuth, logout } from './services/auth';
+import {
+  claimAdminPassword,
+  fetchAuthMode,
+  googleSignIn,
+  initAuth,
+  logout,
+  passwordSignIn,
+} from './services/auth';
 import type {
+  AuthModeInfo,
   BootstrapPayload,
   BranchName,
   NavSection,
@@ -37,6 +45,11 @@ export default function App() {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [unauthorizedEmail, setUnauthorizedEmail] = useState<string | null>(null);
+  const [authMode, setAuthMode] = useState<AuthModeInfo>({
+    serviceAccountConfigured: false,
+    serviceAccountEmail: null,
+    adminClaimRequired: false,
+  });
 
   const [workspace, setWorkspace] = useState<BootstrapPayload | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
@@ -79,10 +92,14 @@ export default function App() {
           setNeedsAuth(true);
         } else {
           setAuthError(err.message);
+          setNeedsAuth(true);
           notify('error', 'Erreur de chargement', err.message);
         }
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Erreur inattendue');
+        const message = err instanceof Error ? err.message : 'Erreur inattendue';
+        setAuthError(message);
+        setNeedsAuth(true);
+        notify('error', 'Erreur de chargement', message);
       }
     } finally {
       setLoadingWorkspace(false);
@@ -90,10 +107,11 @@ export default function App() {
   }, [notify]);
 
   useEffect(() => {
+    fetchAuthMode().then(setAuthMode);
     const unsubscribe = initAuth(
-      (user) => {
+      (email) => {
         setNeedsAuth(false);
-        loadWorkspace(user.email || undefined);
+        loadWorkspace(email || undefined);
       },
       () => {
         setNeedsAuth(true);
@@ -102,6 +120,39 @@ export default function App() {
     );
     return () => unsubscribe();
   }, [loadWorkspace]);
+
+  const handlePasswordLogin = async (email: string, password: string) => {
+    setIsLoggingIn(true);
+    setAuthError(null);
+    setUnauthorizedEmail(null);
+    try {
+      const res = await passwordSignIn(email, password);
+      setNeedsAuth(false);
+      await loadWorkspace(res.user.EMAIL);
+    } catch (err: any) {
+      setNeedsAuth(true);
+      setAuthError(err?.message || 'Identifiants incorrects.');
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleClaimAdmin = async (email: string, password: string) => {
+    setIsLoggingIn(true);
+    setAuthError(null);
+    setUnauthorizedEmail(null);
+    try {
+      const res = await claimAdminPassword(email, password);
+      setAuthMode((prev) => ({ ...prev, adminClaimRequired: false }));
+      setNeedsAuth(false);
+      await loadWorkspace(res.user.EMAIL);
+    } catch (err: any) {
+      setNeedsAuth(true);
+      setAuthError(err?.message || 'Impossible d’activer le mot de passe administrateur.');
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
 
   const handleGoogleLogin = async () => {
     setIsLoggingIn(true);
@@ -112,6 +163,7 @@ export default function App() {
       setNeedsAuth(false);
       await loadWorkspace(res.user.email || undefined);
     } catch (err: any) {
+      setNeedsAuth(true);
       setAuthError(err?.message || 'Connexion Google annulée ou refusée.');
     } finally {
       setIsLoggingIn(false);
@@ -166,6 +218,9 @@ export default function App() {
           isLoggingIn={isLoggingIn || loadingWorkspace}
           authError={authError}
           unauthorizedEmail={unauthorizedEmail}
+          authMode={authMode}
+          onPasswordLogin={handlePasswordLogin}
+          onClaimAdmin={handleClaimAdmin}
           onGoogleLogin={handleGoogleLogin}
           onLogout={handleLogout}
         />
@@ -190,13 +245,20 @@ export default function App() {
           </div>
         </div>
         <div className="flex-1 p-6 sm:p-8">
-          <div className="flex items-center justify-between border-b border-[#EDE4DA] pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EDE4DA] pb-4">
             <div>
               <div className="h-6 w-56 animate-pulse rounded bg-[#EDE4DA]" />
               <p className="mt-2 text-xs text-[#858585]">
                 Initialisation de la base Google Sheets &amp; des dossiers Google Drive KEDIMAX...
               </p>
             </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="rounded-lg border border-[#EDE4DA] bg-white px-3 py-1.5 text-xs font-medium text-[#171717] hover:bg-[#EDE4DA]/50"
+            >
+              Annuler / Changer de compte
+            </button>
           </div>
           <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-7">
             {Array.from({ length: 7 }).map((_, i) => (
@@ -208,6 +270,10 @@ export default function App() {
             <div className="h-72 animate-pulse rounded-xl border border-[#EDE4DA] bg-white" />
           </div>
         </div>
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
       </div>
     );
   }
@@ -346,6 +412,7 @@ export default function App() {
             config={workspace.config}
             parametres={workspace.parametres}
             currentUser={workspace.currentUser}
+            authMode={authMode}
             onRefresh={handleRefresh}
             onNotify={notify}
           />

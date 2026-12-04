@@ -33,6 +33,18 @@ import {
   withWorkspaceLock,
   type VerifiedGoogleUser,
 } from './workspaceService.ts';
+import {
+  getServiceAccountAccessToken,
+  getServiceAccountEmail,
+  isServiceAccountConfigured,
+} from './serviceAccount.ts';
+import {
+  hashPassword,
+  signKpmsSessionToken,
+  verifyAdminEnvPasscode,
+  verifyKpmsSessionToken,
+  verifyPassword,
+} from './sessionAuth.ts';
 
 dotenv.config();
 
@@ -42,6 +54,7 @@ const __dirname = path.dirname(__filename);
 interface AuthedRequest extends Request {
   accessToken?: string;
   googleUser?: VerifiedGoogleUser;
+  authMethod?: 'kpms' | 'google';
   spreadsheetId?: string;
   rootFolderId?: string;
 }
@@ -49,37 +62,57 @@ interface AuthedRequest extends Request {
 function getBearerToken(req: Request): string {
   const auth = req.headers.authorization || '';
   if (!auth.startsWith('Bearer ')) {
-    throw new HttpError(401, 'Jeton d’authentification Google manquant.');
+    throw new HttpError(401, 'Jeton d’authentification manquant.');
   }
   const token = auth.slice(7).trim();
   if (!token) {
-    throw new HttpError(401, 'Jeton d’authentification Google vide.');
+    throw new HttpError(401, 'Jeton d’authentification vide.');
   }
   return token;
+}
+
+function attachWorkspaceIds(req: AuthedRequest) {
+  const sheetHeader = req.headers['x-spreadsheet-id'];
+  const rootHeader = req.headers['x-root-folder-id'];
+  const envSheetId = process.env.KEDIMAX_SPREADSHEET_ID?.trim();
+  const envRootId = process.env.KEDIMAX_ROOT_FOLDER_ID?.trim();
+
+  if (typeof sheetHeader === 'string' && /^[a-zA-Z0-9_-]{10,120}$/.test(sheetHeader)) {
+    req.spreadsheetId = sheetHeader;
+  } else if (envSheetId && /^[a-zA-Z0-9_-]{10,120}$/.test(envSheetId)) {
+    req.spreadsheetId = envSheetId;
+  }
+
+  if (typeof rootHeader === 'string' && /^[a-zA-Z0-9_-]{10,120}$/.test(rootHeader)) {
+    req.rootFolderId = rootHeader;
+  } else if (envRootId && /^[a-zA-Z0-9_-]{10,120}$/.test(envRootId)) {
+    req.rootFolderId = envRootId;
+  }
 }
 
 async function requireGoogleAuth(req: AuthedRequest, _res: Response, next: NextFunction) {
   try {
     const token = getBearerToken(req);
-    const googleUser = await verifyGoogleAccessToken(token);
-    req.accessToken = token;
-    req.googleUser = googleUser;
-    const sheetHeader = req.headers['x-spreadsheet-id'];
-    const rootHeader = req.headers['x-root-folder-id'];
-    const envSheetId = process.env.KEDIMAX_SPREADSHEET_ID?.trim();
-    const envRootId = process.env.KEDIMAX_ROOT_FOLDER_ID?.trim();
 
-    if (typeof sheetHeader === 'string' && /^[a-zA-Z0-9_-]{10,120}$/.test(sheetHeader)) {
-      req.spreadsheetId = sheetHeader;
-    } else if (envSheetId && /^[a-zA-Z0-9_-]{10,120}$/.test(envSheetId)) {
-      req.spreadsheetId = envSheetId;
+    if (token.startsWith('kpms.')) {
+      const session = verifyKpmsSessionToken(token);
+      if (!session) {
+        throw new HttpError(401, 'Session expirée ou invalide. Veuillez vous reconnecter.');
+      }
+      if (!isServiceAccountConfigured()) {
+        throw new HttpError(503, 'Le compte de service Google n’est plus configuré sur le serveur.');
+      }
+      req.accessToken = await getServiceAccountAccessToken();
+      req.googleUser = { email: session.email, name: session.name };
+      req.authMethod = 'kpms';
+    } else {
+      const googleUser = await verifyGoogleAccessToken(token);
+      req.accessToken = token;
+      req.googleUser = googleUser;
+      req.authMethod = 'google';
     }
 
-    if (typeof rootHeader === 'string' && /^[a-zA-Z0-9_-]{10,120}$/.test(rootHeader)) {
-      req.rootFolderId = rootHeader;
-    } else if (envRootId && /^[a-zA-Z0-9_-]{10,120}$/.test(envRootId)) {
-      req.rootFolderId = envRootId;
-    }
+    attachWorkspaceIds(req);
     next();
   } catch (err) {
     next(err);
@@ -107,6 +140,245 @@ export function createApiApp(): express.Express {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'KEDIMAX KPMS API' });
+  });
+
+  // Public auth mode metadata (no secrets exposed)
+  app.get('/api/auth/mode', async (req: Request, res: Response) => {
+    const serviceAccountConfigured = isServiceAccountConfigured();
+    const serviceAccountEmail = getServiceAccountEmail();
+    let adminClaimRequired = false;
+
+    if (serviceAccountConfigured && !process.env.KPMS_ADMIN_PASSCODE?.trim()) {
+      try {
+        const sheetId =
+          (typeof req.headers['x-spreadsheet-id'] === 'string' &&
+          /^[a-zA-Z0-9_-]{10,120}$/.test(req.headers['x-spreadsheet-id'])
+            ? req.headers['x-spreadsheet-id']
+            : process.env.KEDIMAX_SPREADSHEET_ID?.trim()) || undefined;
+        if (sheetId) {
+          const saToken = await getServiceAccountAccessToken();
+          const data = await readAllSheets(saToken, sheetId);
+          const hasAdminWithPassword = data.employes.some(
+            (e) => e.ROLE === 'ADMINISTRATEUR' && e.STATUT === 'Actif' && Boolean(data.passwordHashes[e.EMAIL])
+          );
+          adminClaimRequired = !hasAdminWithPassword;
+        }
+      } catch {
+        adminClaimRequired = false;
+      }
+    }
+
+    res.json({
+      serviceAccountConfigured,
+      serviceAccountEmail,
+      adminClaimRequired,
+    });
+  });
+
+  // Simple employee login (Email + Password) backed by Google Sheets EMPLOYES + Service Account
+  app.post('/api/auth/login', async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    try {
+      if (!isServiceAccountConfigured()) {
+        throw new HttpError(
+          503,
+          'Connexion par mot de passe non activée : configurez GOOGLE_SERVICE_ACCOUNT_JSON sur le serveur.'
+        );
+      }
+
+      const rawEmail = typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (!rawEmail || !password) {
+        throw new HttpError(400, 'Veuillez saisir votre adresse e-mail et votre mot de passe.');
+      }
+
+      attachWorkspaceIds(req);
+      const saToken = await getServiceAccountAccessToken();
+      const config = await ensureWorkspaceInitialized(
+        saToken,
+        { email: rawEmail, name: rawEmail.split('@')[0] },
+        req.spreadsheetId,
+        req.rootFolderId
+      );
+      const data = await readAllSheets(saToken, config.spreadsheetId);
+      const emp = authorizeEmployee(data.employes, rawEmail);
+
+      const storedHash = data.passwordHashes[emp.EMAIL];
+      const envAdminMatch = emp.ROLE === 'ADMINISTRATEUR' && verifyAdminEnvPasscode(password);
+      const hashMatch = verifyPassword(password, storedHash);
+
+      if (!envAdminMatch && !hashMatch) {
+        if (!storedHash) {
+          throw new HttpError(
+            401,
+            'Aucun mot de passe n’est encore défini pour ce compte. Demandez à l’administrateur de définir votre mot de passe dans Employés.'
+          );
+        }
+        throw new HttpError(401, 'Adresse e-mail ou mot de passe incorrect.');
+      }
+
+      const token = signKpmsSessionToken({
+        email: emp.EMAIL,
+        name: emp.NOM,
+        role: emp.ROLE,
+      });
+
+      await appendLog(
+        saToken,
+        config.spreadsheetId,
+        emp.EMAIL,
+        'CONNEXION',
+        'SYSTEME',
+        emp.EMPLOYEE_ID,
+        `Connexion simplifiée de ${emp.NOM} (${emp.ROLE}).`
+      );
+
+      res.json({ token, user: emp });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // First-run one-time admin password claim (locks itself once claimed or when KPMS_ADMIN_PASSCODE is set)
+  app.post('/api/auth/claim-admin', async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    try {
+      if (!isServiceAccountConfigured()) {
+        throw new HttpError(503, 'Compte de service Google non configuré.');
+      }
+      if (process.env.KPMS_ADMIN_PASSCODE?.trim()) {
+        throw new HttpError(403, 'Le mot de passe administrateur est déjà défini via KPMS_ADMIN_PASSCODE.');
+      }
+
+      const rawEmail = typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        throw new HttpError(400, 'Adresse e-mail administrateur invalide.');
+      }
+      if (password.length < 6) {
+        throw new HttpError(400, 'Le mot de passe doit contenir au moins 6 caractères.');
+      }
+
+      attachWorkspaceIds(req);
+      const saToken = await getServiceAccountAccessToken();
+      const config = await ensureWorkspaceInitialized(
+        saToken,
+        { email: rawEmail, name: rawEmail.split('@')[0] },
+        req.spreadsheetId,
+        req.rootFolderId
+      );
+
+      const claimed = await withWorkspaceLock(`sheet:${config.spreadsheetId}`, async () => {
+        const fresh = await readAllSheets(saToken, config.spreadsheetId);
+        const alreadyClaimed = fresh.employes.some(
+          (e) => e.ROLE === 'ADMINISTRATEUR' && e.STATUT === 'Actif' && Boolean(fresh.passwordHashes[e.EMAIL])
+        );
+        if (alreadyClaimed) {
+          throw new HttpError(403, 'Un mot de passe administrateur existe déjà. Connectez-vous normalement.');
+        }
+
+        const adminEmp = fresh.employes.find(
+          (e) => e.EMAIL === rawEmail && e.ROLE === 'ADMINISTRATEUR' && e.STATUT === 'Actif'
+        );
+        if (!adminEmp) {
+          throw new HttpError(
+            403,
+            `Le compte ${rawEmail} n’est pas un administrateur actif dans l’onglet EMPLOYES.`
+          );
+        }
+
+        const rowIndex = await findRowIndexById(saToken, config.spreadsheetId, 'EMPLOYES', adminEmp.EMPLOYEE_ID);
+        if (rowIndex === -1) {
+          throw new HttpError(404, 'Ligne administrateur introuvable dans EMPLOYES.');
+        }
+
+        const pwHash = hashPassword(password);
+        await updateSheetRow(saToken, config.spreadsheetId, 'EMPLOYES', rowIndex, [
+          adminEmp.EMPLOYEE_ID,
+          adminEmp.NOM,
+          adminEmp.EMAIL,
+          adminEmp.TELEPHONE,
+          adminEmp.ROLE,
+          adminEmp.BRANCHE,
+          adminEmp.STATUT,
+          pwHash,
+        ]);
+        await appendLog(
+          saToken,
+          config.spreadsheetId,
+          adminEmp.EMAIL,
+          'INITIALISATION_MDP',
+          'EMPLOYES',
+          adminEmp.EMPLOYEE_ID,
+          'Définition initiale du mot de passe administrateur KPMS.'
+        );
+        return { ...adminEmp, HAS_PASSWORD: true };
+      });
+
+      const token = signKpmsSessionToken({
+        email: claimed.EMAIL,
+        name: claimed.NOM,
+        role: claimed.ROLE,
+      });
+
+      res.json({ token, user: claimed });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Change own password (for any logged-in employee)
+  app.post('/api/auth/change-password', requireGoogleAuth, async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    try {
+      const { accessToken, config, currentUser } = await getContext(req);
+      const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+      if (newPassword.length < 6) {
+        throw new HttpError(400, 'Le nouveau mot de passe doit contenir au moins 6 caractères.');
+      }
+
+      await withWorkspaceLock(`sheet:${config.spreadsheetId}`, async () => {
+        const fresh = await readAllSheets(accessToken, config.spreadsheetId);
+        const existingHash = fresh.passwordHashes[currentUser.EMAIL];
+        if (
+          req.authMethod === 'kpms' &&
+          existingHash &&
+          !verifyPassword(currentPassword, existingHash) &&
+          !(currentUser.ROLE === 'ADMINISTRATEUR' && verifyAdminEnvPasscode(currentPassword))
+        ) {
+          throw new HttpError(401, 'Mot de passe actuel incorrect.');
+        }
+
+        const rowIndex = await findRowIndexById(accessToken, config.spreadsheetId, 'EMPLOYES', currentUser.EMPLOYEE_ID);
+        if (rowIndex === -1) {
+          throw new HttpError(404, 'Fiche employé introuvable dans Google Sheets.');
+        }
+
+        const pwHash = hashPassword(newPassword);
+        await updateSheetRow(accessToken, config.spreadsheetId, 'EMPLOYES', rowIndex, [
+          currentUser.EMPLOYEE_ID,
+          currentUser.NOM,
+          currentUser.EMAIL,
+          currentUser.TELEPHONE,
+          currentUser.ROLE,
+          currentUser.BRANCHE,
+          currentUser.STATUT,
+          pwHash,
+        ]);
+        await appendLog(
+          accessToken,
+          config.spreadsheetId,
+          currentUser.EMAIL,
+          'MOT_DE_PASSE',
+          'EMPLOYES',
+          currentUser.EMPLOYEE_ID,
+          'Mise à jour du mot de passe de connexion.'
+        );
+      });
+
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
   });
 
   // Bootstrap: initialize/discover Sheet & Drive hierarchy, verify employee role, return filtered data
@@ -600,10 +872,16 @@ export function createApiApp(): express.Express {
       if (currentUser.ROLE !== 'ADMINISTRATEUR') {
         throw new HttpError(403, 'Seul un administrateur peut ajouter des employés.');
       }
-      const input = req.body as Partial<EmployeeRecord>;
+      const input = req.body as Partial<EmployeeRecord> & { PASSWORD?: string };
       if (!input.NOM || !input.EMAIL || !input.ROLE) {
-        throw new HttpError(400, 'Nom, email Google et rôle sont obligatoires.');
+        throw new HttpError(400, 'Nom, email et rôle sont obligatoires.');
       }
+
+      const rawPassword = typeof input.PASSWORD === 'string' ? input.PASSWORD.trim() : '';
+      if (rawPassword && rawPassword.length < 6) {
+        throw new HttpError(400, 'Le mot de passe employé doit contenir au moins 6 caractères.');
+      }
+      const pwHash = rawPassword ? hashPassword(rawPassword) : '';
 
       const created = await withWorkspaceLock(`sheet:${config.spreadsheetId}`, async () => {
         const fresh = await readAllSheets(accessToken, config.spreadsheetId);
@@ -625,9 +903,19 @@ export function createApiApp(): express.Express {
           ROLE: input.ROLE!,
           BRANCHE: input.BRANCHE || 'TOUTES',
           STATUT: input.STATUT || 'Actif',
+          HAS_PASSWORD: Boolean(pwHash),
         };
         await appendRows(accessToken, config.spreadsheetId, 'EMPLOYES', [
-          [record.EMPLOYEE_ID, record.NOM, record.EMAIL, record.TELEPHONE, record.ROLE, record.BRANCHE, record.STATUT],
+          [
+            record.EMPLOYEE_ID,
+            record.NOM,
+            record.EMAIL,
+            record.TELEPHONE,
+            record.ROLE,
+            record.BRANCHE,
+            record.STATUT,
+            pwHash,
+          ],
         ]);
         await appendLog(
           accessToken,
@@ -654,7 +942,11 @@ export function createApiApp(): express.Express {
         throw new HttpError(403, 'Seul un administrateur peut modifier les accès employés.');
       }
       const empId = req.params.id;
-      const input = req.body as Partial<EmployeeRecord>;
+      const input = req.body as Partial<EmployeeRecord> & { PASSWORD?: string };
+      const rawPassword = typeof input.PASSWORD === 'string' ? input.PASSWORD.trim() : '';
+      if (rawPassword && rawPassword.length < 6) {
+        throw new HttpError(400, 'Le mot de passe employé doit contenir au moins 6 caractères.');
+      }
 
       const updated = await withWorkspaceLock(`sheet:${config.spreadsheetId}`, async () => {
         const fresh = await readAllSheets(accessToken, config.spreadsheetId);
@@ -668,11 +960,18 @@ export function createApiApp(): express.Express {
         const rowIndex = await findRowIndexById(accessToken, config.spreadsheetId, 'EMPLOYES', empId);
         if (rowIndex === -1) throw new HttpError(404, `Ligne ${empId} introuvable.`);
 
+        const existingHash = fresh.passwordHashes[existing.EMAIL] || '';
+        const nextHash = rawPassword ? hashPassword(rawPassword) : existingHash;
+
         const merged: EmployeeRecord = {
-          ...existing,
-          ...input,
           EMPLOYEE_ID: existing.EMPLOYEE_ID,
+          NOM: (input.NOM ?? existing.NOM).trim(),
           EMAIL: (input.EMAIL || existing.EMAIL).toLowerCase().trim(),
+          TELEPHONE: (input.TELEPHONE ?? existing.TELEPHONE).trim(),
+          ROLE: input.ROLE ?? existing.ROLE,
+          BRANCHE: input.BRANCHE ?? existing.BRANCHE,
+          STATUT: input.STATUT ?? existing.STATUT,
+          HAS_PASSWORD: Boolean(nextHash),
         };
 
         await updateSheetRow(accessToken, config.spreadsheetId, 'EMPLOYES', rowIndex, [
@@ -683,6 +982,7 @@ export function createApiApp(): express.Express {
           merged.ROLE,
           merged.BRANCHE,
           merged.STATUT,
+          nextHash,
         ]);
         await appendLog(
           accessToken,
@@ -691,7 +991,7 @@ export function createApiApp(): express.Express {
           'MODIFICATION',
           'EMPLOYES',
           empId,
-          `Mise à jour accès : ${merged.NOM} (${merged.ROLE} · ${merged.BRANCHE} · ${merged.STATUT}).`
+          `Mise à jour accès : ${merged.NOM} (${merged.ROLE} · ${merged.BRANCHE} · ${merged.STATUT})${rawPassword ? ' + mot de passe réinitialisé' : ''}.`
         );
         return merged;
       });

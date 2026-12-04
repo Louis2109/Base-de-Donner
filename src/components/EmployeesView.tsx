@@ -45,6 +45,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
     ROLE: EmployeeRole;
     BRANCHE: BranchName | 'TOUTES';
     STATUT: EmployeeStatus;
+    PASSWORD: string;
   }>({
     NOM: '',
     EMAIL: '',
@@ -52,6 +53,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
     ROLE: 'EMPLOYE',
     BRANCHE: 'KEDIMAX ESPACE COMMERCIAL',
     STATUT: 'Actif',
+    PASSWORD: '',
   });
 
   const [confirmSave, setConfirmSave] = useState(false);
@@ -66,6 +68,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
       ROLE: 'EMPLOYE',
       BRANCHE: 'KEDIMAX ESPACE COMMERCIAL',
       STATUT: 'Actif',
+      PASSWORD: '',
     });
     setModalOpen(true);
   };
@@ -79,6 +82,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
       ROLE: emp.ROLE,
       BRANCHE: emp.BRANCHE,
       STATUT: emp.STATUT,
+      PASSWORD: '',
     });
     setModalOpen(true);
   };
@@ -86,11 +90,20 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
   const handleConfirmSave = async () => {
     setSaving(true);
     try {
+      const payload = {
+        NOM: formState.NOM,
+        EMAIL: formState.EMAIL,
+        TELEPHONE: formState.TELEPHONE,
+        ROLE: formState.ROLE,
+        BRANCHE: formState.BRANCHE,
+        STATUT: formState.STATUT,
+        ...(formState.PASSWORD.trim() ? { PASSWORD: formState.PASSWORD.trim() } : {}),
+      };
       if (editing) {
-        await kpmsApi.updateEmployee(editing.EMPLOYEE_ID, formState);
+        await kpmsApi.updateEmployee(editing.EMPLOYEE_ID, payload);
         onNotify('success', 'Accès employé mis à jour');
       } else {
-        await kpmsApi.createEmployee(formState);
+        await kpmsApi.createEmployee(payload);
         onNotify('success', 'Employé ajouté dans Google Sheets');
       }
       setConfirmSave(false);
@@ -129,10 +142,11 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
               <tr className="border-b border-[#EDE4DA] bg-[#F7F6F4] text-xs font-semibold text-[#43230F]">
                 <th className="px-4 py-3">ID</th>
                 <th className="px-4 py-3">Nom complet</th>
-                <th className="px-4 py-3">Compte Google</th>
+                <th className="px-4 py-3">E-mail de connexion</th>
                 <th className="px-4 py-3">Téléphone</th>
                 <th className="px-4 py-3">Rôle</th>
                 <th className="px-4 py-3">Branche assignée</th>
+                <th className="px-4 py-3">Mot de passe</th>
                 <th className="px-4 py-3">Statut</th>
                 {isAdmin && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
@@ -149,6 +163,15 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                   </td>
                   <td className="px-4 py-3 text-xs text-[#171717]">
                     {emp.BRANCHE === 'TOUTES' ? 'Toutes les branches' : emp.BRANCHE}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span
+                      className={`text-xs font-medium ${
+                        emp.HAS_PASSWORD ? 'text-emerald-700' : 'text-[#858585]'
+                      }`}
+                    >
+                      {emp.HAS_PASSWORD ? 'Défini' : 'À définir'}
+                    </span>
                   </td>
                   <td className="px-4 py-3">
                     <span
@@ -276,6 +299,18 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                   <option value="Inactif">Inactif</option>
                 </select>
               </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#43230F]">
+                  {editing ? 'Nouveau mot de passe (optionnel)' : 'Mot de passe de connexion (min. 6 car.)'}
+                </label>
+                <input
+                  type="password"
+                  value={formState.PASSWORD}
+                  onChange={(e) => setFormState({ ...formState, PASSWORD: e.target.value })}
+                  placeholder={editing ? 'Laisser vide pour conserver l’actuel' : 'Définir le mot de passe initial'}
+                  className="h-10 w-full rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-3 text-sm"
+                />
+              </div>
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <button
@@ -287,7 +322,11 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={!formState.NOM.trim() || !formState.EMAIL.trim()}
+                disabled={
+                  !formState.NOM.trim() ||
+                  !formState.EMAIL.trim() ||
+                  (formState.PASSWORD.trim().length > 0 && formState.PASSWORD.trim().length < 6)
+                }
                 onClick={() => setConfirmSave(true)}
                 className="rounded-lg bg-[#75421F] px-4 py-2 text-xs font-medium text-white hover:bg-[#43230F] disabled:opacity-50"
               >

@@ -7,6 +7,7 @@ import {
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import type { AuthModeInfo, EmployeeRecord } from '../types/kpms';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
@@ -22,15 +23,19 @@ provider.setCustomParameters({ prompt: 'select_account' });
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let kpmsSessionToken: string | null = null;
 
 export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
+  onAuthSuccess?: (email: string) => void,
   onAuthFailure?: () => void
 ) => {
   return onAuthStateChanged(auth, (user: User | null) => {
+    if (kpmsSessionToken) {
+      return;
+    }
     if (user) {
       if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
+        onAuthSuccess?.(user.email || '');
       } else if (!isSigningIn) {
         cachedAccessToken = null;
         onAuthFailure?.();
@@ -42,6 +47,78 @@ export const initAuth = (
   });
 };
 
+export const fetchAuthMode = async (): Promise<AuthModeInfo> => {
+  try {
+    const res = await fetch('/api/auth/mode');
+    if (!res.ok) {
+      return { serviceAccountConfigured: false, serviceAccountEmail: null, adminClaimRequired: false };
+    }
+    return (await res.json()) as AuthModeInfo;
+  } catch {
+    return { serviceAccountConfigured: false, serviceAccountEmail: null, adminClaimRequired: false };
+  }
+};
+
+export const passwordSignIn = async (
+  email: string,
+  password: string,
+  spreadsheetId?: string | null,
+  rootFolderId?: string | null
+): Promise<{ user: EmployeeRecord; token: string }> => {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (spreadsheetId) headers['x-spreadsheet-id'] = spreadsheetId;
+  if (rootFolderId) headers['x-root-folder-id'] = rootFolderId;
+
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ email, password }),
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    token?: string;
+    user?: EmployeeRecord;
+    error?: string;
+  };
+  if (!res.ok || !payload.token || !payload.user) {
+    throw new Error(payload.error || `Échec de connexion (${res.status}).`);
+  }
+
+  cachedAccessToken = null;
+  kpmsSessionToken = payload.token;
+  return { user: payload.user, token: payload.token };
+};
+
+export const claimAdminPassword = async (
+  email: string,
+  password: string,
+  spreadsheetId?: string | null,
+  rootFolderId?: string | null
+): Promise<{ user: EmployeeRecord; token: string }> => {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (spreadsheetId) headers['x-spreadsheet-id'] = spreadsheetId;
+  if (rootFolderId) headers['x-root-folder-id'] = rootFolderId;
+
+  const res = await fetch('/api/auth/claim-admin', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ email, password }),
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    token?: string;
+    user?: EmployeeRecord;
+    error?: string;
+  };
+  if (!res.ok || !payload.token || !payload.user) {
+    throw new Error(payload.error || `Impossible de configurer le mot de passe (${res.status}).`);
+  }
+
+  cachedAccessToken = null;
+  kpmsSessionToken = payload.token;
+  return { user: payload.user, token: payload.token };
+};
+
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
   try {
     isSigningIn = true;
@@ -50,6 +127,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     if (!credential?.accessToken) {
       throw new Error('Impossible d’obtenir le jeton d’accès Google.');
     }
+    kpmsSessionToken = null;
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (err: unknown) {
@@ -78,10 +156,15 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
 };
 
 export const getAccessToken = async (): Promise<string | null> => {
-  return cachedAccessToken;
+  return kpmsSessionToken || cachedAccessToken;
 };
 
 export const logout = async (): Promise<void> => {
-  await auth.signOut();
+  kpmsSessionToken = null;
   cachedAccessToken = null;
+  try {
+    await auth.signOut();
+  } catch {
+    // ignore Firebase signOut errors when logged in via KPMS password
+  }
 };

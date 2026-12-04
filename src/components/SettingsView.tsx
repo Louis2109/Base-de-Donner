@@ -6,6 +6,7 @@ import {
   Download,
   ExternalLink,
   FolderTree,
+  KeyRound,
   RefreshCw,
   ShieldAlert,
   Smartphone,
@@ -13,6 +14,7 @@ import {
 import React, { useEffect, useState } from 'react';
 import { kpmsApi, setWorkspaceOverride } from '../services/api';
 import type {
+  AuthModeInfo,
   EmployeeRecord,
   SystemParameterRecord,
   WorkspaceConfig,
@@ -24,6 +26,7 @@ interface SettingsViewProps {
   config: WorkspaceConfig;
   parametres: SystemParameterRecord[];
   currentUser: EmployeeRecord;
+  authMode: AuthModeInfo;
   onRefresh: () => Promise<void>;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
@@ -32,6 +35,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   config,
   parametres,
   currentUser,
+  authMode,
   onRefresh,
   onNotify,
 }) => {
@@ -42,6 +46,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [appsScriptCode, setAppsScriptCode] = useState('');
   const [showCode, setShowCode] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [savingPwd, setSavingPwd] = useState(false);
 
   const [editingParam, setEditingParam] = useState<{
     key: string;
@@ -56,6 +63,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSheetInput(config.spreadsheetId);
     setRootInput(config.rootFolderId);
   }, [config.spreadsheetId, config.rootFolderId]);
+
+  const handleSaveMyPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPwd.trim().length < 6) {
+      onNotify('error', 'Mot de passe trop court', 'Minimum 6 caractères requis.');
+      return;
+    }
+    setSavingPwd(true);
+    try {
+      await kpmsApi.changePassword(currentPwd, newPwd.trim());
+      setCurrentPwd('');
+      setNewPwd('');
+      onNotify('success', 'Mot de passe enregistré');
+      await onRefresh();
+    } catch (err: any) {
+      onNotify('error', 'Erreur mot de passe', err.message);
+    } finally {
+      setSavingPwd(false);
+    }
+  };
 
   const loadCodeGs = async () => {
     try {
@@ -188,6 +215,121 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
         </div>
+      </div>
+
+      {/* Simplified Authentication & My Password */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="rounded-xl border border-[#EDE4DA] bg-white p-6">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-[#75421F]" />
+              <h2 className="text-base font-semibold text-[#171717]">
+                Connexion simplifiée (E-mail + Mot de passe)
+              </h2>
+            </div>
+            <span
+              className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                authMode.serviceAccountConfigured
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-[#EDE4DA] text-[#43230F]'
+              }`}
+            >
+              {authMode.serviceAccountConfigured ? 'Activé' : 'À configurer'}
+            </span>
+          </div>
+
+          {authMode.serviceAccountConfigured ? (
+            <div className="mt-3 space-y-2 text-xs leading-relaxed text-[#858585]">
+              <p>
+                Le mode simplifié est actif : vos employés se connectent uniquement avec leur e-mail et le mot de passe
+                défini dans l’onglet <strong>Employés</strong> (aucune popup Google, aucune erreur 403).
+              </p>
+              {authMode.serviceAccountEmail && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-[#43230F]">Compte de service à partager en Éditeur :</p>
+                    <p className="truncate font-mono text-xs text-[#171717]">{authMode.serviceAccountEmail}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(authMode.serviceAccountEmail!);
+                      onNotify('success', 'E-mail du compte de service copié');
+                    }}
+                    className="shrink-0 rounded-md border border-[#EDE4DA] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:bg-[#EDE4DA]/50"
+                  >
+                    Copier
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="mt-3 space-y-2.5 text-xs leading-relaxed text-[#858585]">
+              <p>
+                Pour supprimer définitivement les erreurs OAuth Google sur téléphone/Vercel :
+              </p>
+              <ol className="list-decimal space-y-1 pl-4 text-[#171717]">
+                <li>Créez un Compte de service dans Google Cloud et téléchargez sa clé JSON.</li>
+                <li>Partagez le dossier Drive <strong>KEDIMAX PROPERTY DATABASE</strong> (en Éditeur) avec l’e-mail de ce compte de service.</li>
+                <li>Ajoutez son contenu dans la variable <span className="font-mono">GOOGLE_SERVICE_ACCOUNT_JSON</span> sur Vercel (et <span className="font-mono">.env</span>).</li>
+              </ol>
+              <a
+                href="https://console.cloud.google.com/iam-admin/serviceaccounts/create?project=gen-lang-client-0388688702"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 font-medium text-[#75421F] hover:text-[#43230F]"
+              >
+                <span>Créer le compte de service sur Google Cloud</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </div>
+          )}
+        </div>
+
+        <form onSubmit={handleSaveMyPassword} className="rounded-xl border border-[#EDE4DA] bg-white p-6">
+          <div className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-[#75421F]" />
+            <h2 className="text-base font-semibold text-[#171717]">Mon mot de passe de connexion</h2>
+          </div>
+          <p className="mt-1 text-xs text-[#858585]">
+            {currentUser.HAS_PASSWORD
+              ? 'Modifiez votre mot de passe personnel KPMS.'
+              : 'Définissez votre mot de passe personnel pour vous connecter sans popup Google.'}
+          </p>
+          <div className="mt-4 space-y-3">
+            {currentUser.HAS_PASSWORD && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#43230F]">Mot de passe actuel</label>
+                <input
+                  type="password"
+                  value={currentPwd}
+                  onChange={(e) => setCurrentPwd(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-3 text-sm"
+                />
+              </div>
+            )}
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#43230F]">
+                Nouveau mot de passe (min. 6 caractères)
+              </label>
+              <input
+                type="password"
+                minLength={6}
+                required
+                value={newPwd}
+                onChange={(e) => setNewPwd(e.target.value)}
+                className="h-10 w-full rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-3 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={savingPwd || newPwd.trim().length < 6}
+              className="rounded-lg bg-[#75421F] px-4 py-2 text-xs font-medium text-white hover:bg-[#43230F] disabled:opacity-50"
+            >
+              {savingPwd ? 'Enregistrement...' : 'Enregistrer mon mot de passe'}
+            </button>
+          </div>
+        </form>
       </div>
 
       {/* Connected Google Sheets & Drive */}

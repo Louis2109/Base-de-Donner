@@ -41,17 +41,51 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   if (customSpreadsheetId) headers['x-spreadsheet-id'] = customSpreadsheetId;
   if (customRootFolderId) headers['x-root-folder-id'] = customRootFolderId;
 
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      ...headers,
-      ...(init?.headers as Record<string, string> | undefined),
-    },
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 25_000);
 
-  const payload = await res.json().catch(() => ({}));
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      signal: init?.signal ?? controller.signal,
+      headers: {
+        ...headers,
+        ...(init?.headers as Record<string, string> | undefined),
+      },
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(504, 'Le serveur met trop de temps à répondre. Réessayez dans un instant.', 'TIMEOUT');
+    }
+    throw new ApiError(0, 'Impossible de joindre le serveur KPMS. Vérifiez votre connexion Internet.', 'NETWORK_ERROR');
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  const rawText = await res.text();
+  let payload: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      payload = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      payload = {};
+    }
+  }
+
   if (!res.ok) {
-    throw new ApiError(res.status, payload.error || `Erreur serveur (${res.status})`, payload.code);
+    const serverError = typeof payload.error === 'string' ? payload.error : '';
+    const serverCode = typeof payload.code === 'string' ? payload.code : undefined;
+    if (serverError) {
+      throw new ApiError(res.status, serverError, serverCode);
+    }
+    if (res.status === 404) {
+      throw new ApiError(404, `Route API introuvable (${url}). Vérifiez que le backend est bien déployé sur Vercel.`, serverCode);
+    }
+    if (res.status === 504) {
+      throw new ApiError(504, 'Délai dépassé côté serveur (504) lors de la connexion à Google Sheets/Drive.', serverCode);
+    }
+    throw new ApiError(res.status, `Erreur serveur (${res.status}).`, serverCode);
   }
   return payload as T;
 }
@@ -149,16 +183,22 @@ export const kpmsApi = {
       method: 'DELETE',
     }),
 
-  createEmployee: (data: Partial<EmployeeRecord>) =>
+  createEmployee: (data: Partial<EmployeeRecord> & { PASSWORD?: string }) =>
     apiFetch<EmployeeRecord>('/api/employees', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
 
-  updateEmployee: (id: string, data: Partial<EmployeeRecord>) =>
+  updateEmployee: (id: string, data: Partial<EmployeeRecord> & { PASSWORD?: string }) =>
     apiFetch<EmployeeRecord>(`/api/employees/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(data),
+    }),
+
+  changePassword: (currentPassword: string, newPassword: string) =>
+    apiFetch<{ ok: boolean }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
     }),
 
   updateParameter: (key: string, label: string, values: string[]) =>
