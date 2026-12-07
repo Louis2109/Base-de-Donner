@@ -8,7 +8,7 @@ import type {
   PropertyRecord,
   PublicationStatus,
 } from '../types/kpms';
-import { getAccessToken } from './auth';
+import { clearCookieSessionFlag, getAccessToken, hasCookieSessionActive } from './auth';
 
 export class ApiError extends Error {
   status: number;
@@ -30,12 +30,14 @@ export function setWorkspaceOverride(spreadsheetId: string | null, rootFolderId:
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const token = await getAccessToken();
-  if (!token) {
-    throw new ApiError(401, 'Session expirée. Veuillez vous reconnecter avec Google.', 'NO_TOKEN');
+  const hasCookie = hasCookieSessionActive();
+  if (!token && !hasCookie) {
+    throw new ApiError(401, 'Session expirée. Veuillez vous reconnecter.', 'NO_TOKEN');
   }
 
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
+    'X-Requested-With': 'KPMS-SPA',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
   };
   if (customSpreadsheetId) headers['x-spreadsheet-id'] = customSpreadsheetId;
@@ -48,6 +50,7 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(url, {
       ...init,
+      credentials: 'same-origin',
       signal: init?.signal ?? controller.signal,
       headers: {
         ...headers,
@@ -74,6 +77,9 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   if (!res.ok) {
+    if (res.status === 401) {
+      clearCookieSessionFlag();
+    }
     const serverError = typeof payload.error === 'string' ? payload.error : '';
     const serverCode = typeof payload.code === 'string' ? payload.code : undefined;
     if (serverError) {
@@ -104,10 +110,15 @@ export async function fetchDriveMediaObjectUrl(fileId: string): Promise<string> 
   if (cached) return cached;
 
   const token = await getAccessToken();
-  if (!token) throw new ApiError(401, 'Non authentifié');
+  const hasCookie = hasCookieSessionActive();
+  if (!token && !hasCookie) throw new ApiError(401, 'Non authentifié');
 
   const res = await fetch(`/api/drive/media/${encodeURIComponent(fileId)}`, {
-    headers: { Authorization: `Bearer ${token}` },
+    credentials: 'same-origin',
+    headers: {
+      'X-Requested-With': 'KPMS-SPA',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
   });
   if (!res.ok) {
     throw new Error('Impossible de charger le média');

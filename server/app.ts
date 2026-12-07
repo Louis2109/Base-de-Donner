@@ -59,16 +59,84 @@ interface AuthedRequest extends Request {
   rootFolderId?: string;
 }
 
-function getBearerToken(req: Request): string {
+const KPMS_SESSION_COOKIE = 'kpms_session';
+const SESSION_TTL_SECONDS = 60 * 60 * 24;
+
+function getCookieValue(req: Request, name: string): string | null {
+  const cookieHeader = req.headers.cookie;
+  if (!cookieHeader) return null;
+  const pairs = cookieHeader.split(';');
+  for (const pair of pairs) {
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = pair.slice(0, eqIdx).trim();
+    if (key !== name) continue;
+    const rawVal = pair.slice(eqIdx + 1).trim();
+    if (!rawVal) return null;
+    try {
+      return decodeURIComponent(rawVal);
+    } catch {
+      return rawVal;
+    }
+  }
+  return null;
+}
+
+function setSessionCookie(res: Response, token: string) {
+  res.append(
+    'Set-Cookie',
+    `${KPMS_SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function clearSessionCookie(res: Response) {
+  res.append(
+    'Set-Cookie',
+    `${KPMS_SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function verifyCookieCsrf(req: Request) {
+  const method = req.method.toUpperCase();
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    return;
+  }
+  if (req.headers['x-requested-with'] === 'KPMS-SPA') {
+    return;
+  }
+  const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+  if (expectedHost && originHeader) {
+    try {
+      if (new URL(originHeader).host.toLowerCase() === expectedHost) {
+        return;
+      }
+    } catch {
+      // fall through to rejection
+    }
+  }
+  throw new HttpError(403, 'Requête refusée (vérification de sécurité).');
+}
+
+function extractRequestToken(req: Request): { token: string; source: 'bearer' | 'cookie' } {
   const auth = req.headers.authorization || '';
-  if (!auth.startsWith('Bearer ')) {
-    throw new HttpError(401, 'Jeton d’authentification manquant.');
+  if (auth.startsWith('Bearer ')) {
+    const token = auth.slice(7).trim();
+    if (!token) {
+      throw new HttpError(401, 'Jeton d’authentification vide.');
+    }
+    return { token, source: 'bearer' };
   }
-  const token = auth.slice(7).trim();
-  if (!token) {
-    throw new HttpError(401, 'Jeton d’authentification vide.');
+
+  const cookieToken = getCookieValue(req, KPMS_SESSION_COOKIE);
+  if (cookieToken) {
+    return { token: cookieToken, source: 'cookie' };
   }
-  return token;
+
+  throw new HttpError(401, 'Jeton d’authentification manquant.');
 }
 
 function attachWorkspaceIds(req: AuthedRequest) {
@@ -92,7 +160,14 @@ function attachWorkspaceIds(req: AuthedRequest) {
 
 async function requireGoogleAuth(req: AuthedRequest, _res: Response, next: NextFunction) {
   try {
-    const token = getBearerToken(req);
+    const { token, source } = extractRequestToken(req);
+
+    if (source === 'cookie') {
+      verifyCookieCsrf(req);
+      if (!token.startsWith('kpms.')) {
+        throw new HttpError(401, 'Session invalide. Veuillez vous reconnecter.');
+      }
+    }
 
     if (token.startsWith('kpms.')) {
       const session = verifyKpmsSessionToken(token);
@@ -168,11 +243,59 @@ export function createApiApp(): express.Express {
       }
     }
 
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       serviceAccountConfigured,
       serviceAccountEmail,
       adminClaimRequired,
     });
+  });
+
+  // Restore active cookie session on page reload without exposing tokens to localStorage
+  app.get('/api/auth/session', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isServiceAccountConfigured()) {
+      res.json({ authenticated: false, user: null });
+      return;
+    }
+
+    const cookieToken = getCookieValue(req, KPMS_SESSION_COOKIE);
+    const auth = req.headers.authorization || '';
+    const bearerToken = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const token = bearerToken.startsWith('kpms.') ? bearerToken : cookieToken;
+
+    if (!token || !token.startsWith('kpms.')) {
+      res.json({ authenticated: false, user: null });
+      return;
+    }
+
+    const session = verifyKpmsSessionToken(token);
+    if (!session) {
+      clearSessionCookie(res);
+      res.json({ authenticated: false, user: null });
+      return;
+    }
+
+    res.json({
+      authenticated: true,
+      user: {
+        email: session.email,
+        name: session.name,
+        role: session.role,
+      },
+    });
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (getCookieValue(req, KPMS_SESSION_COOKIE)) {
+        verifyCookieCsrf(req);
+      }
+      clearSessionCookie(res);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
   });
 
   // Simple employee login (Email + Password) backed by Google Sheets EMPLOYES + Service Account
@@ -232,6 +355,7 @@ export function createApiApp(): express.Express {
         `Connexion simplifiée de ${emp.NOM} (${emp.ROLE}).`
       );
 
+      setSessionCookie(res, token);
       res.json({ token, user: emp });
     } catch (err) {
       next(err);
@@ -319,6 +443,7 @@ export function createApiApp(): express.Express {
         role: claimed.ROLE,
       });
 
+      setSessionCookie(res, token);
       res.json({ token, user: claimed });
     } catch (err) {
       next(err);

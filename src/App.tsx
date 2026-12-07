@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Building2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BranchesView } from './components/BranchesView';
 import { BuildingsView } from './components/BuildingsView';
 import { DashboardView } from './components/DashboardView';
@@ -15,11 +16,13 @@ import { ToastContainer, type ToastItem } from './components/ui/ToastContainer';
 import { ApiError, clearMediaBlobCache, kpmsApi } from './services/api';
 import {
   claimAdminPassword,
+  clearCookieSessionFlag,
   fetchAuthMode,
   googleSignIn,
   initAuth,
   logout,
   passwordSignIn,
+  restoreSession,
 } from './services/auth';
 import type {
   AuthModeInfo,
@@ -41,6 +44,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
 };
 
 export default function App() {
+  const [isCheckingSession, setIsCheckingSession] = useState(true);
   const [needsAuth, setNeedsAuth] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -63,6 +67,7 @@ export default function App() {
   const [selectedBuildingId, setSelectedBuildingId] = useState<string | null>(null);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const googleLoginLockRef = useRef(false);
 
   const notify = useCallback(
     (type: ToastItem['type'], title: string, message?: string) => {
@@ -89,6 +94,7 @@ export default function App() {
           setUnauthorizedEmail(userEmailHint || 'compte Google connecté');
           setNeedsAuth(true);
         } else if (err.status === 401 || err.code === 'NO_TOKEN') {
+          clearCookieSessionFlag();
           setNeedsAuth(true);
         } else {
           setAuthError(err.message);
@@ -107,18 +113,44 @@ export default function App() {
   }, [notify]);
 
   useEffect(() => {
-    fetchAuthMode().then(setAuthMode);
-    const unsubscribe = initAuth(
-      (email) => {
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+
+    (async () => {
+      const [mode, session] = await Promise.all([fetchAuthMode(), restoreSession()]);
+      if (!active) return;
+      setAuthMode(mode);
+
+      if (session.authenticated && session.user?.email) {
         setNeedsAuth(false);
-        loadWorkspace(email || undefined);
-      },
-      () => {
-        setNeedsAuth(true);
-        setWorkspace(null);
+        setIsCheckingSession(false);
+        await loadWorkspace(session.user.email);
+        return;
       }
-    );
-    return () => unsubscribe();
+
+      if (mode.serviceAccountConfigured) {
+        setNeedsAuth(true);
+        setIsCheckingSession(false);
+        return;
+      }
+
+      unsubscribe = initAuth(
+        (email) => {
+          setNeedsAuth(false);
+          loadWorkspace(email || undefined);
+        },
+        () => {
+          setNeedsAuth(true);
+          setWorkspace(null);
+        }
+      );
+      setIsCheckingSession(false);
+    })();
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, [loadWorkspace]);
 
   const handlePasswordLogin = async (email: string, password: string) => {
@@ -155,6 +187,8 @@ export default function App() {
   };
 
   const handleGoogleLogin = async () => {
+    if (googleLoginLockRef.current) return;
+    googleLoginLockRef.current = true;
     setIsLoggingIn(true);
     setAuthError(null);
     setUnauthorizedEmail(null);
@@ -166,6 +200,7 @@ export default function App() {
       setNeedsAuth(true);
       setAuthError(err?.message || 'Connexion Google annulée ou refusée.');
     } finally {
+      googleLoginLockRef.current = false;
       setIsLoggingIn(false);
     }
   };
@@ -210,6 +245,18 @@ export default function App() {
       setBranchFilterJump('');
     }
   };
+
+  if (isCheckingSession) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F7F6F4] px-6 text-center">
+        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#75421F] text-white shadow-sm">
+          <Building2 className="h-6 w-6 animate-pulse" />
+        </div>
+        <p className="mt-4 text-sm font-semibold text-[#171717]">KEDIMAX IMMOBILIER</p>
+        <p className="mt-1 text-xs text-[#858585]">Vérification de votre session...</p>
+      </div>
+    );
+  }
 
   if (needsAuth || unauthorizedEmail) {
     return (
