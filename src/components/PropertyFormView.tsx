@@ -20,7 +20,6 @@ import {
   PUBLICATION_STATUSES,
   TRANSACTION_TYPES,
   type BranchName,
-  type BuildingRecord,
   type DriveMediaItem,
   type EmployeeRecord,
   type PropertyCategory,
@@ -86,7 +85,6 @@ type PropertyFormValues = z.infer<typeof propertySchema>;
 
 interface PropertyFormViewProps {
   existingProperty?: PropertyRecord | null;
-  buildings: BuildingRecord[];
   parametres: SystemParameterRecord[];
   currentUser: EmployeeRecord;
   onSaved: (saved: PropertyRecord, isNew: boolean) => void;
@@ -96,7 +94,6 @@ interface PropertyFormViewProps {
 
 export const PropertyFormView: React.FC<PropertyFormViewProps> = ({
   existingProperty,
-  buildings,
   parametres,
   currentUser,
   onSaved,
@@ -847,10 +844,10 @@ export const PropertyFormView: React.FC<PropertyFormViewProps> = ({
           )}
         </section>
 
-        {/* G. Gestion & Rattachement Immeuble */}
+        {/* G. Gestion & Rattachement */}
         <section className="rounded-xl border border-[#EDE4DA] bg-white p-6">
           <h2 className="text-base font-semibold text-[#171717]">G. Gestion &amp; Rattachement</h2>
-          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label className={labelClass}>Statut de disponibilité</label>
               <select {...register('STATUT')} className={inputClass}>
@@ -871,17 +868,6 @@ export const PropertyFormView: React.FC<PropertyFormViewProps> = ({
                     }
                   >
                     {s}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className={labelClass}>Immeuble associé (optionnel)</label>
-              <select {...register('BUILDING_ID')} className={inputClass}>
-                <option value="">Aucun immeuble</option>
-                {buildings.map((b) => (
-                  <option key={b.BUILDING_ID} value={b.BUILDING_ID}>
-                    {b.BUILDING_ID} · {b.NOM_IMMEUBLE}
                   </option>
                 ))}
               </select>

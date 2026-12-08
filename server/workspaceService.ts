@@ -202,7 +202,7 @@ async function findDriveItem(
   }
   const q = encodeURIComponent(clauses.join(' and '));
   const data = await googleFetch<{ files?: Array<{ id: string; webViewLink?: string }> }>(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,webViewLink)&pageSize=5&orderBy=createdTime&includeItemsFromAllDrives=true&supportsAllDrives=true`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,webViewLink)&pageSize=5&orderBy=createdTime&corpora=allDrives&includeItemsFromAllDrives=true&supportsAllDrives=true`,
     accessToken
   );
   return data.files?.[0] || null;
@@ -348,12 +348,12 @@ export async function ensureWorkspaceInitialized(
 
       // Move spreadsheet into 05_MASTER_DATABASE
       const fileMeta = await googleFetch<{ parents?: string[] }>(
-        `https://www.googleapis.com/drive/v3/files/${spreadsheetId}?fields=parents`,
+        `https://www.googleapis.com/drive/v3/files/${spreadsheetId}?fields=parents&supportsAllDrives=true`,
         accessToken
       );
       const previousParents = (fileMeta.parents || []).join(',');
       await googleFetch(
-        `https://www.googleapis.com/drive/v3/files/${spreadsheetId}?addParents=${subfolderMap['05_MASTER_DATABASE']}${previousParents ? `&removeParents=${previousParents}` : ''}`,
+        `https://www.googleapis.com/drive/v3/files/${spreadsheetId}?addParents=${subfolderMap['05_MASTER_DATABASE']}${previousParents ? `&removeParents=${previousParents}` : ''}&supportsAllDrives=true`,
         accessToken,
         { method: 'PATCH' }
       );
@@ -708,14 +708,22 @@ export function filterDataForRole(
   let employes = data.employes;
   let historique = data.historique;
 
-  if (user.ROLE === 'CHEF_BRANCHE' || user.ROLE === 'EMPLOYE') {
+  if (user.ROLE === 'CHEF_BRANCHE') {
+    if (user.BRANCHE !== 'TOUTES') {
+      biens = biens.filter((b) => b.BRANCHE === user.BRANCHE);
+      historique = historique.filter(
+        (h) => h.USER_EMAIL.toLowerCase() === user.EMAIL.toLowerCase() || biens.some((b) => b.ID_BIEN === h.RECORD_ID)
+      );
+      employes = employes.filter((e) => e.EMAIL === user.EMAIL || e.BRANCHE === user.BRANCHE);
+    }
+  } else if (user.ROLE === 'EMPLOYE') {
     if (user.BRANCHE !== 'TOUTES') {
       biens = biens.filter((b) => b.BRANCHE === user.BRANCHE);
       historique = historique.filter(
         (h) => h.USER_EMAIL.toLowerCase() === user.EMAIL.toLowerCase() || biens.some((b) => b.ID_BIEN === h.RECORD_ID)
       );
     }
-    employes = employes.filter((e) => e.EMAIL === user.EMAIL || e.BRANCHE === user.BRANCHE);
+    employes = [user];
   } else if (user.ROLE === 'COMMUNICATION') {
     biens = biens
       .filter((b) => {
@@ -929,7 +937,7 @@ export async function uploadFileToDriveFolder(
   const multipartBody = Buffer.concat([preamble, fileBuffer, epilogue]);
 
   const res = await fetch(
-    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,thumbnailLink,size',
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,thumbnailLink,size&supportsAllDrives=true',
     {
       method: 'POST',
       headers: {
@@ -942,6 +950,12 @@ export async function uploadFileToDriveFolder(
 
   if (!res.ok) {
     const errText = await res.text();
+    if (errText.includes('storageQuotaExceeded')) {
+      throw new HttpError(
+        403,
+        "Quota Drive du compte de service insuffisant (0 Go sur « Mon Drive »). Placez le dossier racine KEDIMAX dans un « Drive partagé » (Shared Drive) Google Workspace et ajoutez le compte de service comme Gestionnaire de contenu."
+      );
+    }
     throw new HttpError(502, `Échec du téléversement vers Google Drive : ${errText}`);
   }
 
@@ -966,11 +980,15 @@ export async function uploadFileToDriveFolder(
 }
 
 export async function trashDriveFile(accessToken: string, fileId: string): Promise<void> {
-  await googleFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, accessToken, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ trashed: true }),
-  });
+  await googleFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+    accessToken,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trashed: true }),
+    }
+  );
 }
 
 export function getBranchCode(branch: BranchName): BranchCode {

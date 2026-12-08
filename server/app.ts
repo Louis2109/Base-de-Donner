@@ -1314,7 +1314,7 @@ export function createApiApp(): express.Express {
         throw new HttpError(400, 'Identifiant de média invalide.');
       }
       const driveRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
         {
           headers: { Authorization: `Bearer ${req.accessToken!}` },
         }

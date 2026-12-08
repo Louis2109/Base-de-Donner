@@ -1,8 +1,7 @@
 import {
-  Building,
   Building2,
   GitBranch,
-  History,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -14,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useState } from 'react';
+import { kpmsApi } from '../services/api';
 import { ROLE_LABELS, type EmployeeRecord, type NavSection } from '../types/kpms';
 import { PWAInstallButton } from './ui/PWAInstallButton';
 
@@ -26,24 +26,25 @@ interface LayoutShellProps {
   onRefresh: () => void;
   isRefreshing: boolean;
   onLogout: () => void;
+  onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
+  onPasswordUpdated?: () => Promise<void>;
   pageTitle: string;
   children: React.ReactNode;
 }
+
+const MANAGEMENT_ROLES: EmployeeRecord['ROLE'][] = ['ADMINISTRATEUR', 'DIRECTION', 'CHEF_BRANCHE'];
 
 const NAV_ITEMS: Array<{
   id: NavSection;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  hideForRoles?: EmployeeRecord['ROLE'][];
+  allowedRoles?: EmployeeRecord['ROLE'][];
 }> = [
   { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
   { id: 'properties', label: 'Tous les biens', icon: Building2 },
-  { id: 'buildings', label: 'Immeubles', icon: Building },
-  { id: 'add-property', label: 'Ajouter un bien', icon: PlusSquare, hideForRoles: ['COMMUNICATION'] },
   { id: 'branches', label: 'Branches', icon: GitBranch },
-  { id: 'employees', label: 'Employés', icon: Users, hideForRoles: ['COMMUNICATION'] },
-  { id: 'history', label: 'Historique', icon: History },
-  { id: 'settings', label: 'Paramètres', icon: Settings },
+  { id: 'employees', label: 'Employés', icon: Users, allowedRoles: MANAGEMENT_ROLES },
+  { id: 'settings', label: 'Paramètres', icon: Settings, allowedRoles: MANAGEMENT_ROLES },
 ];
 
 export const LayoutShell: React.FC<LayoutShellProps> = ({
@@ -55,13 +56,20 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   onRefresh,
   isRefreshing,
   onLogout,
+  onNotify,
+  onPasswordUpdated,
   pageTitle,
   children,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [savingPwd, setSavingPwd] = useState(false);
 
   const visibleNavItems = NAV_ITEMS.filter(
-    (item) => !item.hideForRoles || !item.hideForRoles.includes(currentUser.ROLE)
+    (item) => !item.allowedRoles || item.allowedRoles.includes(currentUser.ROLE)
   );
 
   const handleNavClick = (id: NavSection) => {
@@ -72,6 +80,41 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && activeSection !== 'properties') {
       onNavigate('properties');
+    }
+  };
+
+  const openPasswordModal = () => {
+    setCurrentPwd('');
+    setNewPwd('');
+    setConfirmPwd('');
+    setPasswordModalOpen(true);
+    setMobileMenuOpen(false);
+  };
+
+  const handleSavePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedNew = newPwd.trim();
+    if (trimmedNew.length < 6) {
+      onNotify('error', 'Mot de passe trop court', 'Minimum 6 caractères requis.');
+      return;
+    }
+    if (trimmedNew !== confirmPwd.trim()) {
+      onNotify('error', 'Confirmation invalide', 'Les deux mots de passe ne correspondent pas.');
+      return;
+    }
+    setSavingPwd(true);
+    try {
+      await kpmsApi.changePassword(currentPwd, trimmedNew);
+      setPasswordModalOpen(false);
+      setCurrentPwd('');
+      setNewPwd('');
+      setConfirmPwd('');
+      onNotify('success', 'Mot de passe mis à jour', 'Votre nouveau mot de passe est actif.');
+      await onPasswordUpdated?.();
+    } catch (err: any) {
+      onNotify('error', 'Erreur mot de passe', err?.message || 'Impossible de modifier le mot de passe.');
+    } finally {
+      setSavingPwd(false);
     }
   };
 
@@ -138,6 +181,14 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
 
         <div className="mt-3 space-y-2">
           <PWAInstallButton variant="sidebar" />
+          <button
+            type="button"
+            onClick={openPasswordModal}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-xs font-medium text-[#EDE4DA] transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span>Changer mon mot de passe</span>
+          </button>
           <button
             type="button"
             onClick={onLogout}
@@ -237,6 +288,96 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           {children}
         </main>
       </div>
+
+      {/* Personal Password Modal */}
+      {passwordModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#171717]/45 p-4">
+          <form
+            onSubmit={handleSavePassword}
+            className="w-full max-w-md rounded-xl border border-[#EDE4DA] bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-[#75421F]" />
+                <h3 className="text-base font-semibold text-[#171717]">Changer mon mot de passe</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasswordModalOpen(false)}
+                className="rounded-lg p-1 text-[#858585] hover:bg-[#F7F6F4] hover:text-[#171717]"
+                aria-label="Fermer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-[#858585]">
+              {currentUser.HAS_PASSWORD
+                ? 'Modifiez votre mot de passe de connexion KPMS.'
+                : 'Définissez votre mot de passe personnel pour vous connecter.'}
+            </p>
+
+            <div className="mt-4 space-y-3.5">
+              {currentUser.HAS_PASSWORD && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#43230F]">
+                    Mot de passe actuel
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={currentPwd}
+                    onChange={(e) => setCurrentPwd(e.target.value)}
+                    className="h-10 w-full rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-3 text-sm"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#43230F]">
+                  Nouveau mot de passe (min. 6 caractères)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#43230F]">
+                  Confirmer le nouveau mot de passe
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-3 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPasswordModalOpen(false)}
+                className="rounded-lg border border-[#EDE4DA] px-4 py-2 text-xs font-medium text-[#171717]"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={savingPwd || newPwd.trim().length < 6}
+                className="rounded-lg bg-[#75421F] px-4 py-2 text-xs font-medium text-white hover:bg-[#43230F] disabled:opacity-50"
+              >
+                {savingPwd ? 'Enregistrement...' : 'Enregistrer'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

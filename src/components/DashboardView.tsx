@@ -1,7 +1,6 @@
 import {
   AlertCircle,
   ArrowRight,
-  Building,
   Building2,
   Clock,
   Edit3,
@@ -26,7 +25,6 @@ import {
   AVAILABILITY_STATUSES,
   BRANCH_DEFINITIONS,
   type AuditLogRecord,
-  type BuildingRecord,
   type EmployeeRecord,
   type NavSection,
   type PropertyRecord,
@@ -37,7 +35,6 @@ import { AvailabilityBadge, PublicationText } from './ui/StatusIndicator';
 
 interface DashboardViewProps {
   biens: PropertyRecord[];
-  immeubles: BuildingRecord[];
   historique: AuditLogRecord[];
   currentUser: EmployeeRecord;
   onNavigate: (section: NavSection) => void;
@@ -49,7 +46,6 @@ const CHART_COLORS = ['#75421F', '#43230F', '#A36A43', '#171717', '#858585', '#C
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   biens,
-  immeubles,
   historique,
   currentUser,
   onNavigate,
@@ -170,7 +166,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </h2>
             <p className="mt-3 max-w-xl text-sm leading-relaxed text-[#858585]">
               Aucun bien n’est encore enregistré dans l’onglet <span className="font-mono text-xs text-[#171717]">BIENS</span>.
-              Commencez par enregistrer votre premier bien ou immeuble : les dossiers Google Drive et identifiants
+              Commencez par enregistrer votre premier bien : les dossiers Google Drive et identifiants
               uniques seront générés automatiquement.
             </p>
 
@@ -185,14 +181,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <span>Enregistrer le premier bien</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => onNavigate('buildings')}
-                className="inline-flex items-center gap-2 rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] px-4 py-2.5 text-sm font-medium text-[#171717] transition-colors hover:bg-[#EDE4DA]"
-              >
-                <Building className="h-4 w-4 text-[#75421F]" />
-                <span>Gérer les immeubles ({immeubles.length})</span>
-              </button>
             </div>
           </div>
 
@@ -225,14 +213,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     { label: 'Biens réservés', value: stats.reserves },
     { label: 'Biens loués', value: stats.loues },
     { label: 'Biens vendus', value: stats.vendus },
-    { label: 'Nombre d’immeubles', value: immeubles.length },
     { label: 'En attente de validation', value: stats.enValidation },
   ];
 
   return (
     <div className="space-y-6">
       {/* KPI Grid */}
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-7">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
         {kpiCards.map((kpi) => (
           <div key={kpi.label} className="rounded-xl border border-[#EDE4DA] bg-white p-4">
             <p className="text-xs font-medium text-[#858585]">{kpi.label}</p>
@@ -513,13 +500,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Clock className="h-4 w-4 text-[#75421F]" />
               <h2 className="text-sm font-semibold text-[#171717]">Activités récentes</h2>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('history')}
-              className="text-xs font-medium text-[#75421F] hover:text-[#43230F]"
-            >
-              Historique complet
-            </button>
+            {(currentUser.ROLE === 'ADMINISTRATEUR' ||
+              currentUser.ROLE === 'DIRECTION' ||
+              currentUser.ROLE === 'CHEF_BRANCHE') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('employees')}
+                className="text-xs font-medium text-[#75421F] hover:text-[#43230F]"
+              >
+                Historique complet
+              </button>
+            )}
           </div>
           {historique.length === 0 ? (
             <p className="py-8 text-center text-sm text-[#858585]">Aucune activité enregistrée.</p>

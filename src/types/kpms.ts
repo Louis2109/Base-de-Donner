@@ -314,9 +314,7 @@ export interface BootstrapPayload {
 export type NavSection =
   | 'dashboard'
   | 'properties'
-  | 'buildings'
   | 'add-property'
   | 'branches'
   | 'employees'
-  | 'history'
   | 'settings';

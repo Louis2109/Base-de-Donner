@@ -1,10 +1,8 @@
 import { Building2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BranchesView } from './components/BranchesView';
-import { BuildingsView } from './components/BuildingsView';
 import { DashboardView } from './components/DashboardView';
 import { EmployeesView } from './components/EmployeesView';
-import { HistoryView } from './components/HistoryView';
 import { LayoutShell } from './components/LayoutShell';
 import { LoginView } from './components/LoginView';
 import { PropertiesView } from './components/PropertiesView';
@@ -35,13 +33,13 @@ import type {
 const SECTION_TITLES: Record<NavSection, string> = {
   dashboard: 'Tableau de bord exécutif',
   properties: 'Tous les biens immobiliers',
-  buildings: 'Immeubles & Résidences',
   'add-property': 'Enregistrer un nouveau bien',
   branches: 'Branches KEDIMAX Immobilier',
-  employees: 'Employés & Droits d’accès',
-  history: 'Journal d’activité',
+  employees: 'Employés & Historique',
   settings: 'Paramètres & Intégrations Google',
 };
+
+const MANAGEMENT_ROLES = new Set(['ADMINISTRATEUR', 'DIRECTION', 'CHEF_BRANCHE']);
 
 export default function App() {
   const [isCheckingSession, setIsCheckingSession] = useState(true);
@@ -64,7 +62,6 @@ export default function App() {
   const [branchFilterJump, setBranchFilterJump] = useState<BranchName | ''>('');
   const [selectedPropertyId, setSelectedPropertyId] = useState<string | null>(null);
   const [editingProperty, setEditingProperty] = useState<PropertyRecord | null>(null);
-  const [selectedBuildingId, setSelectedBuildingId] = useState<string | null>(null);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const googleLoginLockRef = useRef(false);
@@ -213,7 +210,6 @@ export default function App() {
     setNeedsAuth(true);
     setSelectedPropertyId(null);
     setEditingProperty(null);
-    setSelectedBuildingId(null);
     setActiveSection('dashboard');
   };
 
@@ -235,12 +231,18 @@ export default function App() {
   };
 
   const handleNavigate = (section: NavSection) => {
+    const role = workspace?.currentUser.ROLE;
+    if ((section === 'employees' || section === 'settings') && (!role || !MANAGEMENT_ROLES.has(role))) {
+      setActiveSection('dashboard');
+      return;
+    }
+    if (section === 'add-property' && role === 'COMMUNICATION') {
+      setActiveSection('properties');
+      return;
+    }
     setActiveSection(section);
     setSelectedPropertyId(null);
     setEditingProperty(null);
-    if (section !== 'buildings') {
-      setSelectedBuildingId(null);
-    }
     if (section !== 'properties') {
       setBranchFilterJump('');
     }
@@ -307,8 +309,8 @@ export default function App() {
               Annuler / Changer de compte
             </button>
           </div>
-          <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-7">
-            {Array.from({ length: 7 }).map((_, i) => (
+          <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+            {Array.from({ length: 6 }).map((_, i) => (
               <div key={i} className="h-24 animate-pulse rounded-xl border border-[#EDE4DA] bg-white" />
             ))}
           </div>
@@ -329,7 +331,15 @@ export default function App() {
     ? workspace.biens.find((b) => b.ID_BIEN === selectedPropertyId) || null
     : null;
 
-  let pageTitle = SECTION_TITLES[activeSection];
+  const canAccessManagement = MANAGEMENT_ROLES.has(workspace.currentUser.ROLE);
+  const effectiveSection: NavSection =
+    (activeSection === 'employees' || activeSection === 'settings') && !canAccessManagement
+      ? 'dashboard'
+      : activeSection === 'add-property' && workspace.currentUser.ROLE === 'COMMUNICATION'
+      ? 'properties'
+      : activeSection;
+
+  let pageTitle = SECTION_TITLES[effectiveSection];
   if (editingProperty) {
     pageTitle = `Modifier · ${editingProperty.REFERENCE}`;
   } else if (selectedProperty) {
@@ -339,7 +349,7 @@ export default function App() {
   return (
     <>
       <LayoutShell
-        activeSection={activeSection}
+        activeSection={effectiveSection}
         onNavigate={handleNavigate}
         currentUser={workspace.currentUser}
         globalSearch={globalSearch}
@@ -347,12 +357,13 @@ export default function App() {
         onRefresh={handleRefresh}
         isRefreshing={isRefreshing}
         onLogout={handleLogout}
+        onNotify={notify}
+        onPasswordUpdated={handleRefresh}
         pageTitle={pageTitle}
       >
         {editingProperty ? (
           <PropertyFormView
             existingProperty={editingProperty}
-            buildings={workspace.immeubles}
             parametres={workspace.parametres}
             currentUser={workspace.currentUser}
             onSaved={async (saved) => {
@@ -367,7 +378,6 @@ export default function App() {
         ) : selectedProperty ? (
           <PropertyDetailView
             property={selectedProperty}
-            buildings={workspace.immeubles}
             historique={workspace.historique}
             currentUser={workspace.currentUser}
             onBack={() => setSelectedPropertyId(null)}
@@ -380,17 +390,11 @@ export default function App() {
               notify('info', 'Bien supprimé de Google Sheets');
               await handleRefresh();
             }}
-            onSelectBuilding={(buildingId) => {
-              setSelectedPropertyId(null);
-              setSelectedBuildingId(buildingId);
-              setActiveSection('buildings');
-            }}
             onNotify={notify}
           />
-        ) : activeSection === 'dashboard' ? (
+        ) : effectiveSection === 'dashboard' ? (
           <DashboardView
             biens={workspace.biens}
-            immeubles={workspace.immeubles}
             historique={workspace.historique}
             currentUser={workspace.currentUser}
             onNavigate={handleNavigate}
@@ -399,7 +403,7 @@ export default function App() {
               setActiveSection('properties');
             }}
           />
-        ) : activeSection === 'properties' ? (
+        ) : effectiveSection === 'properties' ? (
           <PropertiesView
             biens={workspace.biens}
             currentUser={workspace.currentUser}
@@ -409,23 +413,8 @@ export default function App() {
             onSelectProperty={(id) => setSelectedPropertyId(id)}
             onAddProperty={() => handleNavigate('add-property')}
           />
-        ) : activeSection === 'buildings' ? (
-          <BuildingsView
-            buildings={workspace.immeubles}
-            biens={workspace.biens}
-            currentUser={workspace.currentUser}
-            selectedBuildingId={selectedBuildingId}
-            onSelectBuilding={setSelectedBuildingId}
-            onSelectProperty={(id) => {
-              setSelectedPropertyId(id);
-              setActiveSection('properties');
-            }}
-            onRefresh={handleRefresh}
-            onNotify={notify}
-          />
-        ) : activeSection === 'add-property' ? (
+        ) : effectiveSection === 'add-property' ? (
           <PropertyFormView
-            buildings={workspace.immeubles}
             parametres={workspace.parametres}
             currentUser={workspace.currentUser}
             onSaved={async (saved) => {
@@ -437,7 +426,7 @@ export default function App() {
             onCancel={() => handleNavigate('properties')}
             onNotify={notify}
           />
-        ) : activeSection === 'branches' ? (
+        ) : effectiveSection === 'branches' ? (
           <BranchesView
             biens={workspace.biens}
             onFilterByBranch={(branch) => {
@@ -445,15 +434,14 @@ export default function App() {
               setActiveSection('properties');
             }}
           />
-        ) : activeSection === 'employees' ? (
+        ) : effectiveSection === 'employees' ? (
           <EmployeesView
             employes={workspace.employes}
+            historique={workspace.historique}
             currentUser={workspace.currentUser}
             onRefresh={handleRefresh}
             onNotify={notify}
           />
-        ) : activeSection === 'history' ? (
-          <HistoryView historique={workspace.historique} />
         ) : (
           <SettingsView
             config={workspace.config}

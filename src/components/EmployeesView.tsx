@@ -4,15 +4,18 @@ import { kpmsApi } from '../services/api';
 import {
   BRANCH_DEFINITIONS,
   ROLE_LABELS,
+  type AuditLogRecord,
   type BranchName,
   type EmployeeRecord,
   type EmployeeRole,
   type EmployeeStatus,
 } from '../types/kpms';
+import { HistoryView } from './HistoryView';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 
 interface EmployeesViewProps {
   employes: EmployeeRecord[];
+  historique: AuditLogRecord[];
   currentUser: EmployeeRecord;
   onRefresh: () => Promise<void>;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
@@ -30,6 +33,7 @@ const ROLE_DESCRIPTIONS: Record<EmployeeRole, string> = {
 
 export const EmployeesView: React.FC<EmployeesViewProps> = ({
   employes,
+  historique,
   currentUser,
   onRefresh,
   onNotify,
@@ -200,6 +204,9 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Activity History Table immediately after the user list */}
+      <HistoryView historique={historique} />
 
       {/* Role Permissions Matrix */}
       <div className="rounded-xl border border-[#EDE4DA] bg-white p-6">

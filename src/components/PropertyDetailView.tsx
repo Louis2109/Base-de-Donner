@@ -1,6 +1,5 @@
 import {
   ArrowLeft,
-  Building,
   Check,
   Copy,
   Edit3,
@@ -20,7 +19,6 @@ import {
   PUBLICATION_STATUSES,
   type AuditLogRecord,
   type AvailabilityStatus,
-  type BuildingRecord,
   type EmployeeRecord,
   type PropertyRecord,
   type PublicationStatus,
@@ -32,27 +30,23 @@ import { AvailabilityBadge, PublicationText } from './ui/StatusIndicator';
 
 interface PropertyDetailViewProps {
   property: PropertyRecord;
-  buildings: BuildingRecord[];
   historique: AuditLogRecord[];
   currentUser: EmployeeRecord;
   onBack: () => void;
   onEdit: (property: PropertyRecord) => void;
   onUpdated: (updated: PropertyRecord) => void;
   onDeleted: (id: string) => void;
-  onSelectBuilding: (buildingId: string) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
 
 export const PropertyDetailView: React.FC<PropertyDetailViewProps> = ({
   property,
-  buildings,
   historique,
   currentUser,
   onBack,
   onEdit,
   onUpdated,
   onDeleted,
-  onSelectBuilding,
   onNotify,
 }) => {
   const galleryIds = useMemo(() => {
@@ -70,7 +64,6 @@ export const PropertyDetailView: React.FC<PropertyDetailViewProps> = ({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const linkedBuilding = buildings.find((b) => b.BUILDING_ID === property.BUILDING_ID);
   const propertyLogs = useMemo(
     () => historique.filter((h) => h.RECORD_ID === property.ID_BIEN),
     [historique, property.ID_BIEN]
@@ -533,22 +526,6 @@ export const PropertyDetailView: React.FC<PropertyDetailViewProps> = ({
                   <span className="text-[#858585]">GPS</span>
                   <span className="font-mono text-[#75421F]">{property.COORDONNEES_GPS}</span>
                 </div>
-              )}
-              {linkedBuilding && (
-                <button
-                  type="button"
-                  onClick={() => onSelectBuilding(linkedBuilding.BUILDING_ID)}
-                  className="mt-2 flex w-full items-center justify-between rounded-lg border border-[#EDE4DA] bg-[#F7F6F4] p-3 text-left transition-colors hover:bg-[#EDE4DA]/60"
-                >
-                  <div className="flex items-center gap-2">
-                    <Building className="h-4 w-4 text-[#75421F]" />
-                    <div>
-                      <p className="font-semibold text-[#171717]">{linkedBuilding.NOM_IMMEUBLE}</p>
-                      <p className="font-mono text-[11px] text-[#858585]">{linkedBuilding.BUILDING_ID}</p>
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-medium text-[#75421F]">Voir l’immeuble</span>
-                </button>
               )}
               {!property._redactedSensitive && property.COMMENTAIRES_INTERNES && (
                 <div className="border-t border-[#EDE4DA] pt-2.5">
