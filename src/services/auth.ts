@@ -48,12 +48,14 @@ let cachedAccessToken: string | null = null;
 let kpmsSessionToken: string | null = null;
 let hasCookieSession = false;
 let currentMediaStorage: 'vercel-blob' | 'google-drive' = 'google-drive';
+let currentBlobUploadMethod: 'client-token' | 'presigned' = 'presigned';
 
 export const hasCookieSessionActive = (): boolean => hasCookieSession;
 export const clearCookieSessionFlag = (): void => {
   hasCookieSession = false;
 };
 export const getMediaStorageMode = (): 'vercel-blob' | 'google-drive' => currentMediaStorage;
+export const getBlobUploadMethod = (): 'client-token' | 'presigned' => currentBlobUploadMethod;
 
 if (typeof window !== 'undefined') {
   const flagKey = '__kpmsFirebasePopupGuardAttached';
@@ -110,6 +112,7 @@ export const fetchAuthMode = async (): Promise<AuthModeInfo> => {
     }
     const info = (await res.json()) as AuthModeInfo;
     currentMediaStorage = info.mediaStorage === 'vercel-blob' ? 'vercel-blob' : 'google-drive';
+    currentBlobUploadMethod = info.blobUploadMethod === 'client-token' ? 'client-token' : 'presigned';
     return info;
   } catch {
     return {

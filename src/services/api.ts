@@ -1,4 +1,4 @@
-import { put as putVercelBlob } from '@vercel/blob/client';
+import { put as putVercelBlob, uploadPresigned } from '@vercel/blob/client';
 import type {
   AvailabilityStatus,
   BootstrapPayload,
@@ -12,6 +12,7 @@ import type {
 import {
   clearCookieSessionFlag,
   getAccessToken,
+  getBlobUploadMethod,
   getMediaStorageMode,
   hasCookieSessionActive,
 } from './auth';
@@ -152,6 +153,43 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+const BRANCH_CODE_MAP: Record<BranchName, string> = {
+  'KEDIMAX ESPACE COMMERCIAL': 'COM',
+  'KEDIMAX STAY': 'STAY',
+  'KEDIMAX PRESTIGE': 'PRE',
+  'KEDIMAX PATRIMOINE': 'PAT',
+};
+
+function inferMimeType(file: File): string {
+  if (file.type && file.type.trim()) return file.type;
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  const map: Record<string, string> = {
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    mp4: 'video/mp4',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    pdf: 'application/pdf',
+    doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  };
+  return map[ext] || 'application/octet-stream';
+}
+
+function buildClientBlobPathname(
+  branch: BranchName | undefined,
+  propertyId: string | undefined,
+  category: 'PHOTOS' | 'VIDEOS' | 'DOCUMENTS',
+  fileName: string
+): string {
+  const branchCode = branch ? BRANCH_CODE_MAP[branch] || 'GEN' : 'GEN';
+  const propSegment = (propertyId || 'DRAFT').replace(/[^a-zA-Z0-9_-]/g, '') || 'DRAFT';
+  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '.') || 'fichier';
+  return `kedimax/${branchCode}/${propSegment}/${category}/${Date.now()}_${safeName}`;
+}
+
 export const kpmsApi = {
   bootstrap: () => apiFetch<BootstrapPayload>('/api/workspace/bootstrap'),
 
@@ -235,35 +273,80 @@ export const kpmsApi = {
     branch?: BranchName;
     propertyId?: string;
   }): Promise<{ file: DriveMediaItem; folderId: string }> => {
+    const mimeType = inferMimeType(params.file);
+
     if (getMediaStorageMode() === 'vercel-blob') {
-      const { token, pathname } = await apiFetch<{ token: string; pathname: string }>(
-        '/api/blob/client-token',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            fileName: params.file.name,
-            mimeType: params.file.type || 'application/octet-stream',
+      let blobPathname: string;
+      let blobContentType: string | undefined;
+
+      if (getBlobUploadMethod() === 'client-token') {
+        const { token, pathname } = await apiFetch<{ token: string; pathname: string }>(
+          '/api/blob/client-token',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              fileName: params.file.name,
+              mimeType,
+              sizeBytes: params.file.size,
+              category: params.category,
+              branch: params.branch,
+              propertyId: params.propertyId,
+            }),
+          }
+        );
+
+        const blob = await putVercelBlob(pathname, params.file, {
+          access: 'private',
+          token,
+          contentType: mimeType,
+          multipart: params.file.size > 4 * 1024 * 1024,
+        });
+        blobPathname = blob.pathname;
+        blobContentType = blob.contentType;
+      } else {
+        const token = await getAccessToken();
+        const hasCookie = hasCookieSessionActive();
+        if (!token && !hasCookie) {
+          throw new ApiError(401, 'Session expirée. Veuillez vous reconnecter.', 'NO_TOKEN');
+        }
+
+        const pathname = buildClientBlobPathname(
+          params.branch,
+          params.propertyId,
+          params.category,
+          params.file.name
+        );
+
+        const reqHeaders: Record<string, string> = {
+          'X-Requested-With': 'KPMS-SPA',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(customSpreadsheetId ? { 'x-spreadsheet-id': customSpreadsheetId } : {}),
+          ...(customRootFolderId ? { 'x-root-folder-id': customRootFolderId } : {}),
+        };
+
+        const blob = await uploadPresigned(pathname, params.file, {
+          access: 'private',
+          handleUploadUrl: '/api/blob/presigned',
+          headers: reqHeaders,
+          contentType: mimeType,
+          multipart: params.file.size > 4 * 1024 * 1024,
+          clientPayload: JSON.stringify({
+            mimeType,
             sizeBytes: params.file.size,
             category: params.category,
             branch: params.branch,
-            propertyId: params.propertyId,
           }),
-        }
-      );
-
-      const blob = await putVercelBlob(pathname, params.file, {
-        access: 'private',
-        token,
-        contentType: params.file.type || 'application/octet-stream',
-        multipart: params.file.size > 4 * 1024 * 1024,
-      });
+        });
+        blobPathname = blob.pathname;
+        blobContentType = blob.contentType;
+      }
 
       return apiFetch<{ file: DriveMediaItem; folderId: string }>('/api/blob/complete', {
         method: 'POST',
         body: JSON.stringify({
-          pathname: blob.pathname,
+          pathname: blobPathname,
           fileName: params.file.name,
-          mimeType: blob.contentType || params.file.type || 'application/octet-stream',
+          mimeType: blobContentType || mimeType,
           size: params.file.size,
           category: params.category,
           targetFolderId: params.targetFolderId,
@@ -280,7 +363,7 @@ export const kpmsApi = {
         propertyId: params.propertyId,
         category: params.category,
         fileName: params.file.name,
-        mimeType: params.file.type,
+        mimeType,
         base64Content,
       }),
     });

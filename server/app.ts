@@ -4,8 +4,12 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { del, get, put } from '@vercel/blob';
-import { generateClientTokenFromReadWriteToken } from '@vercel/blob/client';
+import { del, get, issueSignedToken, put } from '@vercel/blob';
+import {
+  generateClientTokenFromReadWriteToken,
+  handleUploadPresigned,
+  type HandleUploadPresignedBody,
+} from '@vercel/blob/client';
 import type {
   AvailabilityStatus,
   BuildingRecord,
@@ -230,7 +234,11 @@ function getCategoryMaxBytes(category: 'PHOTOS' | 'VIDEOS' | 'DOCUMENTS'): numbe
 }
 
 function isBlobStorageConfigured(): boolean {
-  return Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
+  return Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim() || process.env.BLOB_STORE_ID?.trim());
+}
+
+function getBlobUploadMethod(): 'client-token' | 'presigned' {
+  return process.env.BLOB_READ_WRITE_TOKEN?.trim() ? 'client-token' : 'presigned';
 }
 
 function validateSafeBlobPathname(pathname: string): boolean {
@@ -329,12 +337,14 @@ export function createApiApp(): express.Express {
       }
     }
 
+    const blobConfigured = isBlobStorageConfigured();
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       serviceAccountConfigured,
       serviceAccountEmail,
       adminClaimRequired,
-      mediaStorage: isBlobStorageConfigured() ? 'vercel-blob' : 'google-drive',
+      mediaStorage: blobConfigured ? 'vercel-blob' : 'google-drive',
+      blobUploadMethod: blobConfigured ? getBlobUploadMethod() : undefined,
     });
   });
 
@@ -1255,11 +1265,11 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // Vercel Blob: generate short-lived client upload token (bypasses Vercel 4.5 MB serverless limit)
+  // Vercel Blob: generate short-lived client upload token when BLOB_READ_WRITE_TOKEN is set
   app.post('/api/blob/client-token', requireGoogleAuth, async (req: AuthedRequest, res: Response, next: NextFunction) => {
     try {
-      if (!isBlobStorageConfigured()) {
-        throw new HttpError(503, 'Stockage Vercel Blob non configuré sur le serveur.');
+      if (!process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
+        throw new HttpError(503, 'Jeton BLOB_READ_WRITE_TOKEN non configuré sur le serveur.');
       }
       const { currentUser } = await getContext(req);
       if (currentUser.ROLE === 'COMMUNICATION') {
@@ -1303,6 +1313,105 @@ export function createApiApp(): express.Express {
       });
 
       res.json({ token: clientToken, pathname });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Vercel Blob (OIDC mode): issue short-lived presigned PUT/multipart URL via handleUploadPresigned
+  app.post('/api/blob/presigned', requireGoogleAuth, async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    try {
+      if (!isBlobStorageConfigured()) {
+        throw new HttpError(503, 'Stockage Vercel Blob non configuré sur le serveur.');
+      }
+      if (!process.env.BLOB_WEBHOOK_PUBLIC_KEY?.trim()) {
+        throw new HttpError(503, 'Variable BLOB_WEBHOOK_PUBLIC_KEY manquante pour le mode OIDC Vercel Blob.');
+      }
+
+      const { currentUser } = await getContext(req);
+      if (currentUser.ROLE === 'COMMUNICATION') {
+        throw new HttpError(403, 'Le rôle Communication ne peut pas téléverser de fichiers.');
+      }
+
+      const body = req.body as HandleUploadPresignedBody | undefined;
+      if (!body || body.type !== 'blob.generate-presigned-url' || !body.payload) {
+        throw new HttpError(400, 'Requête de téléversement présigné invalide.');
+      }
+
+      const jsonResponse = await handleUploadPresigned({
+        body,
+        request: req,
+        getSignedToken: async (pathname, clientPayload) => {
+          let meta: {
+            mimeType?: string;
+            sizeBytes?: number;
+            category?: 'PHOTOS' | 'VIDEOS' | 'DOCUMENTS';
+            branch?: PropertyRecord['BRANCHE'];
+          } = {};
+          if (clientPayload) {
+            try {
+              meta = JSON.parse(clientPayload) as typeof meta;
+            } catch {
+              throw new HttpError(400, 'Métadonnées clientPayload invalides.');
+            }
+          }
+
+          const category = meta.category;
+          const mimeType = meta.mimeType;
+          const sizeBytes = meta.sizeBytes;
+          const branch = meta.branch;
+
+          if (!mimeType || !category || !['PHOTOS', 'VIDEOS', 'DOCUMENTS'].includes(category)) {
+            throw new HttpError(400, 'Paramètres de téléversement invalides.');
+          }
+          if (!ALLOWED_MEDIA_MIME_TYPES.has(mimeType)) {
+            throw new HttpError(400, `Type MIME non autorisé : ${mimeType}`);
+          }
+          const maxBytes = getCategoryMaxBytes(category);
+          if (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > maxBytes) {
+            throw new HttpError(400, `Taille de fichier invalide ou supérieure à la limite (${Math.round(maxBytes / 1048576)} Mo).`);
+          }
+          if (
+            (currentUser.ROLE === 'EMPLOYE' || currentUser.ROLE === 'CHEF_BRANCHE') &&
+            currentUser.BRANCHE !== 'TOUTES' &&
+            branch &&
+            branch !== currentUser.BRANCHE
+          ) {
+            throw new HttpError(403, `Vous ne pouvez téléverser des fichiers que dans la branche ${currentUser.BRANCHE}.`);
+          }
+
+          const expectedBranchCode = branch ? getBranchCode(branch) : 'GEN';
+          if (
+            !validateSafeBlobPathname(pathname) ||
+            !canAccessBlobPathname(currentUser, pathname) ||
+            !pathname.startsWith(`kedimax/${expectedBranchCode}/`) ||
+            !pathname.includes(`/${category}/`)
+          ) {
+            throw new HttpError(403, 'Chemin de stockage non autorisé.');
+          }
+
+          const validUntil = Date.now() + 5 * 60 * 1000;
+          const token = await issueSignedToken({
+            pathname,
+            operations: ['put'],
+            allowedContentTypes: [mimeType],
+            maximumSizeInBytes: maxBytes,
+            validUntil,
+          });
+
+          return {
+            token,
+            urlOptions: {
+              addRandomSuffix: true,
+              allowedContentTypes: [mimeType],
+              maximumSizeInBytes: maxBytes,
+              validUntil,
+            },
+          };
+        },
+      });
+
+      res.json(jsonResponse);
     } catch (err) {
       next(err);
     }
