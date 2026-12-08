@@ -232,11 +232,41 @@ export function createApiApp(): express.Express {
             : process.env.KEDIMAX_SPREADSHEET_ID?.trim()) || undefined;
         if (sheetId) {
           const saToken = await getServiceAccountAccessToken();
-          const data = await readAllSheets(saToken, sheetId);
-          const hasAdminWithPassword = data.employes.some(
-            (e) => e.ROLE === 'ADMINISTRATEUR' && e.STATUT === 'Actif' && Boolean(data.passwordHashes[e.EMAIL])
+          const metaRes = await fetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties.title`,
+            { headers: { Authorization: `Bearer ${saToken}` } }
           );
-          adminClaimRequired = !hasAdminWithPassword;
+          if (metaRes.ok) {
+            const meta = (await metaRes.json()) as {
+              sheets?: Array<{ properties?: { title?: string } }>;
+            };
+            const hasEmployeesTab = Boolean(
+              meta.sheets?.some((s) => s.properties?.title === 'EMPLOYES')
+            );
+            if (!hasEmployeesTab) {
+              adminClaimRequired = true;
+            } else {
+              const empRes = await fetch(
+                `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent('EMPLOYES!A1:H500')}`,
+                { headers: { Authorization: `Bearer ${saToken}` } }
+              );
+              if (empRes.ok) {
+                const empData = (await empRes.json()) as { values?: string[][] };
+                const rows = empData.values || [];
+                const headers = rows[0] || [];
+                const roleIdx = headers.indexOf('ROLE');
+                const statusIdx = headers.indexOf('STATUT');
+                const hashIdx = headers.indexOf('MOT_DE_PASSE_HASH');
+                const hasAdminWithPassword = rows.slice(1).some((row) => {
+                  const role = roleIdx >= 0 ? String(row[roleIdx] || '').trim() : '';
+                  const status = statusIdx >= 0 ? String(row[statusIdx] || 'Actif').trim() : 'Actif';
+                  const hash = hashIdx >= 0 ? String(row[hashIdx] || '').trim() : '';
+                  return role === 'ADMINISTRATEUR' && status !== 'Inactif' && Boolean(hash);
+                });
+                adminClaimRequired = !hasAdminWithPassword;
+              }
+            }
+          }
         }
       } catch {
         adminClaimRequired = false;
