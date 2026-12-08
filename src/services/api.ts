@@ -1,3 +1,4 @@
+import { put as putVercelBlob } from '@vercel/blob/client';
 import type {
   AvailabilityStatus,
   BootstrapPayload,
@@ -8,7 +9,12 @@ import type {
   PropertyRecord,
   PublicationStatus,
 } from '../types/kpms';
-import { clearCookieSessionFlag, getAccessToken, hasCookieSessionActive } from './auth';
+import {
+  clearCookieSessionFlag,
+  getAccessToken,
+  getMediaStorageMode,
+  hasCookieSessionActive,
+} from './auth';
 
 export class ApiError extends Error {
   status: number;
@@ -113,7 +119,11 @@ export async function fetchDriveMediaObjectUrl(fileId: string): Promise<string> 
   const hasCookie = hasCookieSessionActive();
   if (!token && !hasCookie) throw new ApiError(401, 'Non authentifié');
 
-  const res = await fetch(`/api/drive/media/${encodeURIComponent(fileId)}`, {
+  const mediaUrl = fileId.startsWith('vblob:')
+    ? `/api/blob/view?pathname=${encodeURIComponent(fileId.slice(6))}`
+    : `/api/drive/media/${encodeURIComponent(fileId)}`;
+
+  const res = await fetch(mediaUrl, {
     credentials: 'same-origin',
     headers: {
       'X-Requested-With': 'KPMS-SPA',
@@ -225,6 +235,42 @@ export const kpmsApi = {
     branch?: BranchName;
     propertyId?: string;
   }): Promise<{ file: DriveMediaItem; folderId: string }> => {
+    if (getMediaStorageMode() === 'vercel-blob') {
+      const { token, pathname } = await apiFetch<{ token: string; pathname: string }>(
+        '/api/blob/client-token',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            fileName: params.file.name,
+            mimeType: params.file.type || 'application/octet-stream',
+            sizeBytes: params.file.size,
+            category: params.category,
+            branch: params.branch,
+            propertyId: params.propertyId,
+          }),
+        }
+      );
+
+      const blob = await putVercelBlob(pathname, params.file, {
+        access: 'private',
+        token,
+        contentType: params.file.type || 'application/octet-stream',
+        multipart: params.file.size > 4 * 1024 * 1024,
+      });
+
+      return apiFetch<{ file: DriveMediaItem; folderId: string }>('/api/blob/complete', {
+        method: 'POST',
+        body: JSON.stringify({
+          pathname: blob.pathname,
+          fileName: params.file.name,
+          mimeType: blob.contentType || params.file.type || 'application/octet-stream',
+          size: params.file.size,
+          category: params.category,
+          targetFolderId: params.targetFolderId,
+        }),
+      });
+    }
+
     const base64Content = await fileToBase64(params.file);
     return apiFetch<{ file: DriveMediaItem; folderId: string }>('/api/drive/upload', {
       method: 'POST',
@@ -241,9 +287,13 @@ export const kpmsApi = {
   },
 
   deleteDriveFile: (fileId: string) =>
-    apiFetch<{ ok: boolean }>(`/api/drive/file/${encodeURIComponent(fileId)}`, {
-      method: 'DELETE',
-    }),
+    fileId.startsWith('vblob:')
+      ? apiFetch<{ ok: boolean }>(`/api/blob/file?pathname=${encodeURIComponent(fileId.slice(6))}`, {
+          method: 'DELETE',
+        })
+      : apiFetch<{ ok: boolean }>(`/api/drive/file/${encodeURIComponent(fileId)}`, {
+          method: 'DELETE',
+        }),
 
   getAppsScriptCode: () => apiFetch<{ code: string }>('/api/apps-script/code'),
 

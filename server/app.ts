@@ -1,8 +1,11 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { del, get, put } from '@vercel/blob';
+import { generateClientTokenFromReadWriteToken } from '@vercel/blob/client';
 import type {
   AvailabilityStatus,
   BuildingRecord,
@@ -208,6 +211,59 @@ async function getContext(req: AuthedRequest) {
   return { accessToken, googleUser, config, data, currentUser };
 }
 
+const ALLOWED_MEDIA_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+function getCategoryMaxBytes(category: 'PHOTOS' | 'VIDEOS' | 'DOCUMENTS'): number {
+  if (category === 'PHOTOS') return 10 * 1024 * 1024;
+  if (category === 'VIDEOS') return 25 * 1024 * 1024;
+  return 15 * 1024 * 1024;
+}
+
+function isBlobStorageConfigured(): boolean {
+  return Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
+}
+
+function validateSafeBlobPathname(pathname: string): boolean {
+  if (!pathname || pathname.length > 512) return false;
+  if (!pathname.startsWith('kedimax/')) return false;
+  if (/%|\\|\.\.|^https?:/i.test(pathname)) return false;
+  try {
+    return decodeURIComponent(new URL('https://blob.invalid/' + pathname).pathname) === '/' + pathname;
+  } catch {
+    return false;
+  }
+}
+
+function canAccessBlobPathname(user: EmployeeRecord, pathname: string): boolean {
+  if (user.ROLE === 'ADMINISTRATEUR' || user.ROLE === 'DIRECTION' || user.BRANCHE === 'TOUTES') {
+    return true;
+  }
+  const branchCode = getBranchCode(user.BRANCHE);
+  return pathname.startsWith(`kedimax/${branchCode}/`) || pathname.startsWith('kedimax/GEN/');
+}
+
+function buildSafeBlobPathname(
+  branch: PropertyRecord['BRANCHE'] | undefined,
+  propertyId: string | undefined,
+  category: 'PHOTOS' | 'VIDEOS' | 'DOCUMENTS',
+  fileName: string
+): string {
+  const branchCode = branch ? getBranchCode(branch) : 'GEN';
+  const propSegment = (propertyId || 'DRAFT').replace(/[^a-zA-Z0-9_-]/g, '') || 'DRAFT';
+  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '.') || 'fichier';
+  return `kedimax/${branchCode}/${propSegment}/${category}/${Date.now()}_${safeName}`;
+}
+
 export function createApiApp(): express.Express {
   const app = express();
 
@@ -278,6 +334,7 @@ export function createApiApp(): express.Express {
       serviceAccountConfigured,
       serviceAccountEmail,
       adminClaimRequired,
+      mediaStorage: isBlobStorageConfigured() ? 'vercel-blob' : 'google-drive',
     });
   });
 
@@ -1198,7 +1255,193 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // Google Drive upload endpoint
+  // Vercel Blob: generate short-lived client upload token (bypasses Vercel 4.5 MB serverless limit)
+  app.post('/api/blob/client-token', requireGoogleAuth, async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    try {
+      if (!isBlobStorageConfigured()) {
+        throw new HttpError(503, 'Stockage Vercel Blob non configuré sur le serveur.');
+      }
+      const { currentUser } = await getContext(req);
+      if (currentUser.ROLE === 'COMMUNICATION') {
+        throw new HttpError(403, 'Le rôle Communication ne peut pas téléverser de fichiers.');
+      }
+
+      const { fileName, mimeType, sizeBytes, category, branch, propertyId } = req.body as {
+        fileName?: string;
+        mimeType?: string;
+        sizeBytes?: number;
+        category?: 'PHOTOS' | 'VIDEOS' | 'DOCUMENTS';
+        branch?: PropertyRecord['BRANCHE'];
+        propertyId?: string;
+      };
+
+      if (!fileName || !mimeType || !category || !['PHOTOS', 'VIDEOS', 'DOCUMENTS'].includes(category)) {
+        throw new HttpError(400, 'Paramètres de téléversement invalides.');
+      }
+      if (!ALLOWED_MEDIA_MIME_TYPES.has(mimeType)) {
+        throw new HttpError(400, `Type MIME non autorisé : ${mimeType}`);
+      }
+      const maxBytes = getCategoryMaxBytes(category);
+      if (typeof sizeBytes === 'number' && sizeBytes > maxBytes) {
+        throw new HttpError(400, `Fichier trop volumineux (${Math.round(sizeBytes / 1048576)} Mo).`);
+      }
+      if (
+        (currentUser.ROLE === 'EMPLOYE' || currentUser.ROLE === 'CHEF_BRANCHE') &&
+        currentUser.BRANCHE !== 'TOUTES' &&
+        branch &&
+        branch !== currentUser.BRANCHE
+      ) {
+        throw new HttpError(403, `Vous ne pouvez téléverser des fichiers que dans la branche ${currentUser.BRANCHE}.`);
+      }
+
+      const pathname = buildSafeBlobPathname(branch, propertyId, category, fileName);
+      const clientToken = await generateClientTokenFromReadWriteToken({
+        pathname,
+        allowedContentTypes: [mimeType],
+        maximumSizeInBytes: maxBytes,
+        addRandomSuffix: true,
+      });
+
+      res.json({ token: clientToken, pathname });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Vercel Blob: finalize uploaded media & write audit log
+  app.post('/api/blob/complete', requireGoogleAuth, async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    try {
+      const { accessToken, config, currentUser } = await getContext(req);
+      if (currentUser.ROLE === 'COMMUNICATION') {
+        throw new HttpError(403, 'Le rôle Communication ne peut pas téléverser de fichiers.');
+      }
+
+      const { pathname, fileName, mimeType, size, category, targetFolderId } = req.body as {
+        pathname?: string;
+        fileName?: string;
+        mimeType?: string;
+        size?: number;
+        category?: 'PHOTOS' | 'VIDEOS' | 'DOCUMENTS';
+        targetFolderId?: string;
+      };
+
+      if (!pathname || !validateSafeBlobPathname(pathname) || !fileName || !mimeType || !category) {
+        throw new HttpError(400, 'Métadonnées du fichier téléversé invalides.');
+      }
+      if (!canAccessBlobPathname(currentUser, pathname)) {
+        throw new HttpError(403, 'Accès refusé pour ce dossier.');
+      }
+
+      const id = `vblob:${pathname}`;
+      const webViewLink = `/api/blob/view?pathname=${encodeURIComponent(pathname)}`;
+
+      await appendLog(
+        accessToken,
+        config.spreadsheetId,
+        currentUser.EMAIL,
+        'TÉLÉVERSEMENT',
+        'DRIVE',
+        id,
+        `Ajout du fichier « ${fileName} » (${category}) dans le stockage privé.`
+      );
+
+      res.status(201).json({
+        file: {
+          id,
+          name: fileName.replace(/[/\\]/g, '_'),
+          mimeType,
+          webViewLink,
+          size: typeof size === 'number' ? size : undefined,
+          category,
+        },
+        folderId: targetFolderId || '',
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Vercel Blob: authenticated private stream proxy
+  app.get('/api/blob/view', requireGoogleAuth, async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    try {
+      if (!isBlobStorageConfigured()) {
+        throw new HttpError(503, 'Stockage Vercel Blob non configuré sur le serveur.');
+      }
+      const pathname = typeof req.query.pathname === 'string' ? req.query.pathname : '';
+      if (!validateSafeBlobPathname(pathname)) {
+        throw new HttpError(400, 'Chemin de fichier invalide.');
+      }
+
+      const { currentUser } = await getContext(req);
+      if (!canAccessBlobPathname(currentUser, pathname)) {
+        throw new HttpError(403, 'Accès refusé à ce fichier.');
+      }
+
+      const result = await get(pathname, { access: 'private' });
+      if (!result || result.statusCode !== 200) {
+        throw new HttpError(404, 'Fichier introuvable.');
+      }
+
+      const inlineTypes = /^((image|audio|video)\/[a-z0-9.-]+|text\/plain|application\/(json|pdf))$/i;
+      let contentDisposition = result.blob.contentDisposition || 'inline';
+      if (!inlineTypes.test(result.blob.contentType)) {
+        contentDisposition = contentDisposition.replace(/^inline/i, 'attachment');
+      }
+
+      res.setHeader('Content-Type', result.blob.contentType);
+      res.setHeader('Content-Disposition', contentDisposition);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+
+      const nodeStream = Readable.fromWeb(result.stream as any);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(502).end();
+        } else {
+          res.end();
+        }
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Vercel Blob: authenticated delete
+  app.delete('/api/blob/file', requireGoogleAuth, async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    try {
+      if (!isBlobStorageConfigured()) {
+        throw new HttpError(503, 'Stockage Vercel Blob non configuré sur le serveur.');
+      }
+      const { accessToken, config, currentUser } = await getContext(req);
+      if (currentUser.ROLE === 'COMMUNICATION') {
+        throw new HttpError(403, 'Suppression non autorisée pour ce rôle.');
+      }
+      const pathname = typeof req.query.pathname === 'string' ? req.query.pathname : '';
+      if (!validateSafeBlobPathname(pathname)) {
+        throw new HttpError(400, 'Chemin de fichier invalide.');
+      }
+      if (!canAccessBlobPathname(currentUser, pathname)) {
+        throw new HttpError(403, 'Accès refusé pour supprimer ce fichier.');
+      }
+
+      await del(pathname);
+      await appendLog(
+        accessToken,
+        config.spreadsheetId,
+        currentUser.EMAIL,
+        'SUPPRESSION_FICHIER',
+        'DRIVE',
+        `vblob:${pathname}`,
+        `Suppression du fichier privé ${pathname}.`
+      );
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Media upload endpoint (uses Private Vercel Blob when configured, otherwise Google Drive)
   app.post('/api/drive/upload', requireGoogleAuth, async (req: AuthedRequest, res: Response, next: NextFunction) => {
     try {
       const { accessToken, config, currentUser } = await getContext(req);
@@ -1228,19 +1471,42 @@ export function createApiApp(): express.Express {
         throw new HttpError(400, 'Paramètres de téléversement incomplets.');
       }
 
-      const allowedTypes = new Set([
-        'image/jpeg',
-        'image/png',
-        'image/webp',
-        'video/mp4',
-        'video/quicktime',
-        'video/webm',
-        'application/pdf',
-        'application/msword',
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      ]);
-      if (!allowedTypes.has(mimeType)) {
+      if (!ALLOWED_MEDIA_MIME_TYPES.has(mimeType)) {
         throw new HttpError(400, `Type MIME non autorisé : ${mimeType}`);
+      }
+
+      if (isBlobStorageConfigured()) {
+        const fileBuffer = Buffer.from(base64Content, 'base64');
+        const maxBytes = getCategoryMaxBytes(category);
+        if (fileBuffer.byteLength > maxBytes) {
+          throw new HttpError(400, `Fichier trop volumineux (${Math.round(fileBuffer.byteLength / 1048576)} Mo).`);
+        }
+        const pathname = buildSafeBlobPathname(branch, propertyId, category, fileName);
+        const blob = await put(pathname, fileBuffer, {
+          access: 'private',
+          contentType: mimeType,
+          addRandomSuffix: true,
+        });
+        const id = `vblob:${blob.pathname}`;
+        const uploaded = {
+          id,
+          name: fileName.replace(/[/\\]/g, '_'),
+          mimeType: blob.contentType || mimeType,
+          webViewLink: `/api/blob/view?pathname=${encodeURIComponent(blob.pathname)}`,
+          size: fileBuffer.byteLength,
+          category,
+        };
+        await appendLog(
+          accessToken,
+          config.spreadsheetId,
+          currentUser.EMAIL,
+          'TÉLÉVERSEMENT',
+          'DRIVE',
+          id,
+          `Ajout du fichier « ${uploaded.name} » (${category}) dans le stockage privé.`
+        );
+        res.status(201).json({ file: uploaded, folderId: targetFolderId || '' });
+        return;
       }
 
       let parentFolderId = targetFolderId;

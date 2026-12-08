@@ -245,8 +245,10 @@ export const PropertyFormView: React.FC<PropertyFormViewProps> = ({
           branch: selectedBranch,
           propertyId: existingProperty?.ID_BIEN,
         });
-        workingFolderId = res.folderId;
-        setDriveTempFolderId(res.folderId);
+        workingFolderId = res.folderId || workingFolderId;
+        if (res.folderId) {
+          setDriveTempFolderId(res.folderId);
+        }
 
         if (category === 'PHOTOS') {
           setPhotos((prev) => [...prev, res.file]);
@@ -257,7 +259,7 @@ export const PropertyFormView: React.FC<PropertyFormViewProps> = ({
           setDocuments((prev) => [...prev, res.file]);
         }
       }
-      onNotify('success', 'Téléversement Google Drive terminé');
+      onNotify('success', 'Téléversement terminé');
     } catch (e: any) {
       onNotify('error', 'Échec du téléversement', e.message);
     } finally {
@@ -279,7 +281,7 @@ export const PropertyFormView: React.FC<PropertyFormViewProps> = ({
       } else {
         setDocuments((prev) => prev.filter((d) => d.id !== item.id));
       }
-      onNotify('info', 'Fichier retiré de Google Drive');
+      onNotify('info', 'Fichier supprimé');
     } catch (e: any) {
       onNotify('error', 'Erreur lors de la suppression', e.message);
     }
@@ -697,9 +699,9 @@ export const PropertyFormView: React.FC<PropertyFormViewProps> = ({
         <section className="rounded-xl border border-[#EDE4DA] bg-white p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-[#171717]">F. Médias &amp; Documents (Google Drive)</h2>
+              <h2 className="text-base font-semibold text-[#171717]">F. Médias &amp; Documents</h2>
               <p className="mt-0.5 text-xs text-[#858585]">
-                Les fichiers sont stockés directement dans Google Drive (sous-dossiers PHOTOS, VIDEOS, DOCUMENTS).
+                Stockage privé sécurisé des photos, vidéos et documents du bien.
               </p>
             </div>
             {uploadingKind && (

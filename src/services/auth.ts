@@ -47,11 +47,13 @@ let inFlightGoogleSignIn: Promise<{ user: User; accessToken: string }> | null = 
 let cachedAccessToken: string | null = null;
 let kpmsSessionToken: string | null = null;
 let hasCookieSession = false;
+let currentMediaStorage: 'vercel-blob' | 'google-drive' = 'google-drive';
 
 export const hasCookieSessionActive = (): boolean => hasCookieSession;
 export const clearCookieSessionFlag = (): void => {
   hasCookieSession = false;
 };
+export const getMediaStorageMode = (): 'vercel-blob' | 'google-drive' => currentMediaStorage;
 
 if (typeof window !== 'undefined') {
   const flagKey = '__kpmsFirebasePopupGuardAttached';
@@ -99,11 +101,23 @@ export const fetchAuthMode = async (): Promise<AuthModeInfo> => {
       headers: { 'Cache-Control': 'no-cache' },
     });
     if (!res.ok) {
-      return { serviceAccountConfigured: false, serviceAccountEmail: null, adminClaimRequired: false };
+      return {
+        serviceAccountConfigured: false,
+        serviceAccountEmail: null,
+        adminClaimRequired: false,
+        mediaStorage: 'google-drive',
+      };
     }
-    return (await res.json()) as AuthModeInfo;
+    const info = (await res.json()) as AuthModeInfo;
+    currentMediaStorage = info.mediaStorage === 'vercel-blob' ? 'vercel-blob' : 'google-drive';
+    return info;
   } catch {
-    return { serviceAccountConfigured: false, serviceAccountEmail: null, adminClaimRequired: false };
+    return {
+      serviceAccountConfigured: false,
+      serviceAccountEmail: null,
+      adminClaimRequired: false,
+      mediaStorage: 'google-drive',
+    };
   }
 };
 

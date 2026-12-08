@@ -264,6 +264,7 @@ export interface AuthModeInfo {
   serviceAccountConfigured: boolean;
   serviceAccountEmail: string | null;
   adminClaimRequired: boolean;
+  mediaStorage?: 'vercel-blob' | 'google-drive';
 }
 
 export interface BranchSheetRecord {
